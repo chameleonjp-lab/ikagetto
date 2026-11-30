@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
 const gameUrl = 'https://chameleonjp-lab.github.io/ikagetto/';
 const threeCdn = 'https://cdn.jsdelivr.net/npm/three@0.169.0/';
-const root = new URL('../../', import.meta.url);
+const root = resolve(process.env.IKAGETTO_TEST_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
+const fixture = fileURLToPath(new URL('./fishing-fixture.js', import.meta.url));
 const three = new URL('./node_modules/three/', import.meta.url);
+
+function resolveGamePath(url) {
+  const base = new URL(gameUrl);
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return null;
+  let path;
+  try { path = decodeURIComponent(url.pathname.slice(base.pathname.length)) || 'index.html'; }
+  catch { return null; }
+  if (path === '.github/ci/fishing-fixture.js') return fixture;
+  if (!/^(index\.html|ranking\.html|(?:src|assets)\/[a-zA-Z0-9_.\/-]+)$/.test(path)) return null;
+  if (path.split('/').some(part => !part || part === '.' || part === '..')) return null;
+  const dest = resolve(root, path);
+  return dest.startsWith(root + sep) ? dest : null;
+}
 
 async function tapCenter(page, selector) {
   const button = page.locator(selector);
@@ -35,20 +50,21 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
   });
   try {
     const page = await browser.newPage({
-      isMobile: true, hasTouch: true, reducedMotion: 'reduce', viewport: { width: 402, height: 700 },
+      isMobile: true, hasTouch: true, serviceWorkers: 'block', reducedMotion: 'reduce', viewport: { width: 402, height: 700 },
     });
     page.setDefaultTimeout(12000);
     const errors = [];
     const requestedPages = [];
     const unexpectedApi = [];
+    const unexpectedExternal = [];
     let serveRankings = false;
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.href.startsWith(gameUrl)) {
-        const path = url.pathname.slice(new URL(gameUrl).pathname.length) || 'index.html';
-        if (path === 'favicon.ico') return route.fulfill({ status: 404 });
-        return route.fulfill({ path: fileURLToPath(new URL(path, root)) });
+        const path = resolveGamePath(url);
+        if (!path) return route.fulfill({ status: 404 });
+        return route.fulfill({ path });
       }
       if (url.href.startsWith(threeCdn)) {
         const path = url.href.slice(threeCdn.length);
@@ -64,6 +80,8 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
           return route.fulfill({ json: rankingRows(args.p_offset) });
         }
         unexpectedApi.push(url.pathname);
+      } else {
+        unexpectedExternal.push(url.origin + url.pathname);
       }
       return route.abort();
     });
@@ -131,6 +149,7 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     await page.locator('#language').selectOption('ja');
     assert.equal(new URL(await page.getByRole('link', { name: '殿堂入り' }).getAttribute('href')).searchParams.get('lang'), 'ja');
     assert.deepEqual(unexpectedApi, [], 'mock play must not reach Supabase');
+    assert.deepEqual(unexpectedExternal, [], 'mock play must not request unexpected hosts');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
