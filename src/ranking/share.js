@@ -38,8 +38,10 @@ function shortenComment(comment, budget) {
   return shortened.trim() ? rankText('comment', { comment: shortened.trimEnd() + ellipsis }) : '';
 }
 
-export function getRankingHref() {
-  return `./ranking.html?lang=${encodeURIComponent(getLanguage())}`;
+export function getRankingHref(mode = 'fishing') {
+  const selected = ['fishing', 'butcher', 'cooking'].includes(mode) ? mode : 'fishing';
+  const params = new URLSearchParams({ game: 'ikagetto', lang: getLanguage(), mode: selected });
+  return `https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?${params}`;
 }
 
 export function formatPosition(rank, count) {

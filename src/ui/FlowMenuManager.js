@@ -1,6 +1,6 @@
 import { ResultFXManager } from './ResultFX.js';
 import { formatNumber, localizeHtml, t } from '../i18n/runtime.js';
-import { watchRankingFinish } from '../ranking/client.js';
+import { getRankingBoardPage, watchRankingFinish } from '../ranking/client.js';
 import { rankText } from '../ranking/messages.js';
 import { formatPosition, getRankingHref, shareOnX } from '../ranking/share.js';
 
@@ -11,6 +11,24 @@ export class ResultRanking {
     this.position = container.querySelector('[data-result-position]');
     this.count = container.querySelector('[data-result-play-count]');
     this.shareButton = container.querySelector('[data-result-share]');
+    this.boardRequest = 0;
+    this.board = document.createElement('section');
+    this.board.className = 'result-board';
+    this.board.hidden = true;
+    this.boardLink = document.createElement('a');
+    this.boardLink.className = 'result-board-link';
+    this.boardStatus = document.createElement('p');
+    this.boardStatus.setAttribute('aria-live', 'polite');
+    this.boardRetry = document.createElement('button');
+    this.boardRetry.type = 'button';
+    this.boardRetry.addEventListener('click', () => {
+      if (this.result) void this.refreshBoard(this.result);
+    });
+    this.boardRows = document.createElement('ol');
+    this.boardRows.tabIndex = 0;
+    this.boardRows.setAttribute('role', 'list');
+    this.board.append(this.boardLink, this.boardStatus, this.boardRetry, this.boardRows);
+    (this.shareButton.parentElement || container).append(this.board);
     this.shareButton.addEventListener('click', () => {
       if (this.result && !this.shareButton.disabled) shareOnX(this.mode, this.result);
     });
@@ -23,11 +41,20 @@ export class ResultRanking {
     this.position.textContent = rankText('resultPending');
     this.count.textContent = '';
     this.shareButton.disabled = true;
+    this.board.hidden = false;
+    this.boardLink.href = getRankingHref(this.mode);
+    this.boardLink.textContent = rankText('ranking');
+    this.boardRetry.textContent = rankText('retry');
+    this.boardRows.setAttribute('aria-label', rankText('ranking'));
+    void this.refreshBoard(current);
 
     let confirmed = false;
     const update = (stats) => {
       if (this.result !== current || confirmed) return;
-      if (stats) confirmed = true;
+      if (stats) {
+        confirmed = true;
+        void this.refreshBoard(current);
+      }
       current.rankPosition = stats?.rank;
       current.playCount = stats?.play_count;
       if (Number.isSafeInteger(current.rankPosition) && Number.isSafeInteger(current.playCount)) {
@@ -45,7 +72,39 @@ export class ResultRanking {
     Promise.resolve(statistics).then(update, () => update(null));
   }
 
+  async refreshBoard(result) {
+    const request = ++this.boardRequest;
+    const active = () => this.result === result && this.boardRequest === request;
+    this.boardStatus.textContent = rankText('rankingPending');
+    this.boardRetry.hidden = true;
+    this.boardRows.hidden = true;
+    this.boardRows.replaceChildren();
+    try {
+      const page = await getRankingBoardPage(this.mode, 0, 30);
+      if (!active()) return;
+      const rows = page.records.slice(0, 30).map(record => {
+        const row = document.createElement('li');
+        for (const value of [formatNumber(record.rank), record.display_name, formatNumber(record.score)]) {
+          const cell = document.createElement('span');
+          cell.textContent = value;
+          row.append(cell);
+        }
+        return row;
+      });
+      this.boardRows.replaceChildren(...rows);
+      this.boardRows.hidden = rows.length === 0;
+      this.boardStatus.textContent = rows.length ? '' : rankText('empty');
+    } catch {
+      if (!active()) return;
+      this.boardStatus.textContent = rankText('loadError');
+      this.boardRetry.hidden = false;
+    }
+  }
+
   clear() {
+    ++this.boardRequest;
+    this.board.hidden = true;
+    this.boardRows.replaceChildren();
     this.stopWatchingFinish?.();
     this.stopWatchingFinish = null;
     this.result = null;
@@ -101,6 +160,27 @@ export class FlowMenuManager {
         color: #a8e3ff; font-size: 12px; font-weight: 750; line-height: 1.35;
       }
       .result-ranking span:empty { display: none; }
+      .result-board {
+        grid-column: 1 / -1; min-width: 0; color: #eef6ff;
+        background: #08182e; padding: 6px 10px; border-radius: 10px;
+      }
+      .result-board[hidden], .result-board [hidden], .result-board p:empty { display: none !important; }
+      .result-board-link {
+        display: inline-grid; place-items: center; min-height: 44px;
+        color: #bfe8ff; font-weight: 750;
+      }
+      .result-board p { margin: 2px 0; font-size: 12px; }
+      .result-board button { min-height: 44px; }
+      .result-board ol {
+        list-style: none; padding: 0; margin: 0; overflow: auto;
+        max-height: min(122px, 16vh); max-height: min(122px, 16dvh);
+        touch-action: pan-y; overscroll-behavior: contain;
+      }
+      .result-board li {
+        display: grid; grid-template-columns: 2.4em minmax(0, 1fr) auto;
+        gap: 8px; padding: 4px 0; font-size: 12px;
+      }
+      .result-board li span:nth-child(2) { overflow-wrap: anywhere; }
       [data-result-share]:disabled { opacity: 0.55; cursor: wait; }
       .fr-class {
         margin-top: 4px; font-size: 12px; font-weight: 900; letter-spacing: 0.04em;
@@ -270,7 +350,7 @@ export class FlowMenuManager {
       { label: t('ダイオウイカを調理する（アヒージョ）'), primary: true, action: () => this.callbacks.onStartCooking?.() },
       { label: t('ダイオウイカを釣りにいく'), action: () => this.callbacks.onReplayFishing?.() },
       { label: t('ホーム'), action: () => this.callbacks.onGoHome?.() },
-      { label: rankText('ranking'), href: getRankingHref() }
+      { label: rankText('ranking'), href: getRankingHref('butcher') }
     ]);
   }
 
