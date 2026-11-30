@@ -92,6 +92,20 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     assert.equal(await guide.getAttribute('aria-checked'), 'true');
     await guide.tap();
     assert.equal(await guide.getAttribute('aria-checked'), 'false');
+    const homeRanking = new URL(await page.locator('#home-ranking-link').getAttribute('href'));
+    assert.equal(homeRanking.origin + homeRanking.pathname, 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html');
+    assert.equal(homeRanking.search, '?game=ikagetto&lang=en&mode=fishing');
+    await page.evaluate(async () => {
+      const { startRankingRun, finishRankingRun, isMockRanking } = await import('./src/ranking/client.js');
+      if (!isMockRanking()) throw new Error('Refusing to create test records outside mock ranking mode');
+      for (let i = 0; i < 31; i++) {
+        const run = startRankingRun('fishing', 'CI Fixture ' + i);
+        const result = await finishRankingRun(run, 10000 - i, {
+          lengthMeters: 20, weightKg: 500, elapsedTime: 60,
+        });
+        if (!result) throw new Error('Failed to seed in-memory test ranking');
+      }
+    });
     await page.locator('#home-player-name').fill('CI Angler');
     await page.locator('#btn-home-play').tap();
     await page.waitForFunction(() => window.ikagettoDebug?.engine.phase === 'SEARCH');
@@ -122,7 +136,28 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     assert.equal(await page.locator('#fr-len').textContent(), '50 m');
     await page.waitForFunction((score) => document.querySelector('#fr-score').textContent.includes(score),
       expected.result.score.toLocaleString('en-US'));
-    await page.setViewportSize({ width: 874, height: 402 });
+    const resultBoard = page.locator('#fishing-result-ui .result-board');
+    await resultBoard.locator('li').nth(29).waitFor();
+    assert.equal(await resultBoard.locator('li').count(), 30);
+    assert.match(await resultBoard.locator('li').first().textContent(), /CI Angler/);
+    assert.equal(await resultBoard.locator('a').getAttribute('href'),
+      'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=ikagetto&lang=en&mode=fishing');
+    for (const viewport of [{ width: 402, height: 700 }, { width: 874, height: 402 }]) {
+      await page.setViewportSize(viewport);
+      for (const selector of ['#fr-btn-x', '#fr-btn-next', '#fishing-result-ui .result-board a']) {
+        assert.equal(await page.locator(selector).evaluate(element => {
+          const box = element.getBoundingClientRect();
+          if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) return false;
+          return element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }), true, selector + ' in ' + viewport.width + '×' + viewport.height);
+      }
+      assert.equal(await resultBoard.locator('ol').evaluate(list => {
+        list.scrollTop = list.scrollHeight;
+        const scrolls = list.scrollTop > 0;
+        list.scrollTop = 0;
+        return scrolls;
+      }), true);
+    }
     await tapCenter(page, '#fr-btn-next');
     await page.locator('#flow-menu-stack button').first().tap();
     await page.locator('#butcher-top').waitFor();
