@@ -1,3 +1,8 @@
+import { createReceiptBatchClient, createReceiptOutbox } from './receipt-batch.js';
+
+// Ship with the dedicated server path disabled until migration and real
+// Postgres verification. Existing v2 journals can still be drained.
+const enrollCountedStarts = false;
 const projectUrl = 'https://mlpnjgezrnhdxsxolyzj.supabase.co';
 const publicKey = 'sb_publishable_drzcy0v97knU6FgjqSgBHw_0A9XPdFM';
 const nameKey = 'ikagetto:ranking:name-v1';
@@ -95,7 +100,7 @@ export function setPlayerName(value) {
   return true;
 }
 
-async function rpc(route, params = {}) {
+async function rpc(route, params = {}, keepalive = false) {
   if (mockRanking) return mockRpc(route, params);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
@@ -104,6 +109,7 @@ async function rpc(route, params = {}) {
       method: 'POST',
       headers: { apikey: publicKey, 'Content-Type': 'application/json' },
       credentials: 'omit',
+      ...(keepalive ? { keepalive: true } : {}),
       redirect: 'error',
       body: JSON.stringify(params),
       signal: controller.signal,
@@ -223,6 +229,20 @@ function validMetrics({ length_meters, weight_kg, elapsed_ms }) {
     Number.isInteger(elapsed_ms) && elapsed_ms >= 0 && elapsed_ms <= 2147483647;
 }
 
+const batches = new Map();
+function batch(mode) {
+  if (!batches.has(mode)) batches.set(mode, createReceiptBatchClient({
+    outbox: createReceiptOutbox({
+      indexedDB: globalThis.indexedDB, keyRange: globalThis.IDBKeyRange,
+      uuid: () => crypto.randomUUID(), dbName: 'ikagetto-start-receipts:v2:' + mode,
+    }),
+    uuid: () => crypto.randomUUID(),
+    online: () => navigator.onLine !== false,
+    transport: payload => rpc('ikagetto_start_batch_v1', { ...payload, p_mode: mode }, true),
+  }));
+  return batches.get(mode);
+}
+
 function sendStart(run) {
   return rpc('ikagetto_start_v1', {
     p_run_id: run.id,
@@ -240,7 +260,9 @@ function sync(key) {
     try {
       const { run } = job;
       if (job.operation === 'start') {
-        await sendStart(run);
+        if (run.batch === true && !mockRanking) {
+          await batch(run.mode).append(run.id, run.startedAt, run.name);
+        } else await sendStart(run);
         remove(key);
         return null;
       }
@@ -249,6 +271,19 @@ function sync(key) {
       if (queue.has(startKey)) {
         await sync(startKey);
         if (queue.has(startKey)) return null;
+      }
+      if (run.batch === true && !mockRanking) {
+        const sender = batch(run.mode);
+        let status = await sender.getStatus(run.id);
+        if (!status.known) {
+          await sender.append(run.id, run.startedAt, run.name);
+          status = await sender.getStatus(run.id);
+        }
+        if (status.rejected || !status.accepted) {
+          // Preserve the result locally; a definite rejected start is not
+          // resubmitted and is not represented as a ranked result.
+          return null;
+        }
       }
       const payload = { p_run_id: run.id, p_score: job.score };
       const row = firstRow(job.metrics
@@ -288,6 +323,11 @@ function sync(key) {
 
 let retryTimer = null;
 
+async function flushBatches(force = false) {
+  if (mockRanking) return;
+  if ((await Promise.all([...modes].map(mode => batch(mode).flush(force)))).some(Boolean)) flushQueue();
+}
+
 function flushQueue() {
   restoreQueue();
   for (const key of queue.keys()) void sync(key);
@@ -303,7 +343,9 @@ function scheduleRetry() {
 
 export function startRankingRun(mode, name = getPlayerName()) {
   if (!modes.has(mode) || !validName(name)) throw new TypeError('Invalid ranking run');
-  const run = Object.freeze({ id: crypto.randomUUID(), mode, name });
+  const run = Object.freeze({ id: crypto.randomUUID(), mode, name,
+    ...(enrollCountedStarts && !mockRanking ? { batch: true, startedAt: Date.now() } : {}),
+  });
   void sync(remember({ operation: 'start', run }));
   return run;
 }
@@ -340,9 +382,13 @@ export function watchRankingFinish(pending, listener) {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('online', flushQueue);
+  window.addEventListener('online', () => { flushQueue(); void flushBatches(); });
+  window.addEventListener('pagehide', () => void flushBatches(true));
+  window.addEventListener('pageshow', () => { flushQueue(); void flushBatches(); });
+  if (!mockRanking) setInterval(() => void flushBatches(), 5_000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') flushQueue();
+    if (document.visibilityState === 'visible') { flushQueue(); void flushBatches(); }
+    else if (document.visibilityState === 'hidden') void flushBatches(true);
   });
-  queueMicrotask(flushQueue);
+  queueMicrotask(() => { flushQueue(); void flushBatches(); });
 }
