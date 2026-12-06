@@ -2,7 +2,8 @@ import { ResultFXManager } from './ResultFX.js';
 import { formatNumber, localizeHtml, t } from '../i18n/runtime.js';
 import { getRankingBoardPage, watchRankingFinish } from '../ranking/client.js';
 import { rankText } from '../ranking/messages.js';
-import { formatPosition, getRankingHref, shareOnX } from '../ranking/share.js';
+import { formatPosition, getRankingHref } from '../ranking/share.js';
+import { ResultShareImage } from './ResultShareImage.js';
 
 export class ResultRanking {
   constructor(mode, container) {
@@ -12,6 +13,7 @@ export class ResultRanking {
     this.count = container.querySelector('[data-result-play-count]');
     this.shareButton = container.querySelector('[data-result-share]');
     this.boardRequest = 0;
+    this.imageShare = new ResultShareImage(mode, this.shareButton.closest('.mg-res-screen') || container, this.shareButton);
     this.board = document.createElement('section');
     this.board.className = 'result-board';
     this.board.hidden = true;
@@ -30,7 +32,7 @@ export class ResultRanking {
     this.board.append(this.boardLink, this.boardStatus, this.boardRetry, this.boardRows);
     (this.shareButton.parentElement || container).append(this.board);
     this.shareButton.addEventListener('click', () => {
-      if (this.result && !this.shareButton.disabled) shareOnX(this.mode, this.result);
+      if (this.result && !this.shareButton.disabled) this.imageShare.share();
     });
   }
 
@@ -38,6 +40,7 @@ export class ResultRanking {
     this.stopWatchingFinish?.();
     const current = { ...result };
     this.result = current;
+    this.imageShare.begin(current);
     this.position.textContent = rankText('resultPending');
     this.count.textContent = '';
     this.shareButton.disabled = true;
@@ -66,6 +69,7 @@ export class ResultRanking {
       if (Number.isSafeInteger(current.playCount)) {
         this.count.textContent = rankText('resultPlayCount', { count: current.playCount });
       }
+      this.imageShare.prepare(current);
       this.shareButton.disabled = false;
     };
     this.stopWatchingFinish = watchRankingFinish(statistics, update);
@@ -102,6 +106,7 @@ export class ResultRanking {
   }
 
   clear() {
+    this.imageShare.clear();
     ++this.boardRequest;
     this.board.hidden = true;
     this.boardRows.replaceChildren();

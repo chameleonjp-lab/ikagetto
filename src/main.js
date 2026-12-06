@@ -502,14 +502,20 @@ function animate(now) {
   // Dispatch active secondary 3D stage (Comparison Result / Butcher Game / Ajillo Cooking Game)
   if (activeAppMode === 'FISHING_RESULT') {
     fishingResultScene.render(renderer, window.innerWidth, window.innerHeight, dt);
+    const h = Math.max(1, window.innerHeight);
+    const top = Math.min(0.6, Math.max(0.04, fishingResultScene.safeTopPx / h));
+    const bottom = Math.min(0.97, Math.max(top + 0.22, fishingResultScene.safeBottomPx / h));
+    flowMenus.fishingRanking.imageShare.captureFrame(renderer.domElement, [Math.max(0,top-.035),Math.min(1,bottom+.035)]);
     return;
   }
   if (activeAppMode === 'BUTCHER') {
     butcherGame.render(renderer, window.innerWidth, window.innerHeight, dt);
+    butcherGame.rankingResult.imageShare.captureFrame(renderer.domElement);
     return;
   }
   if (activeAppMode === 'COOKING') {
     ajilloGame.render(renderer, window.innerWidth, window.innerHeight, dt);
+    ajilloGame.rankingResult.imageShare.captureFrame(renderer.domElement);
     return;
   }
 
