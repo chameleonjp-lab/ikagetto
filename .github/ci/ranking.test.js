@@ -106,15 +106,16 @@ test('legacy starts and their results wait for an explicit acknowledgement', asy
       },
     });
     const run = api.startRankingRun(mode, 'fixture');
-    assert.equal(await api.finishRankingRun(run, 100), null);
+    const catchResult = mode === 'fishing' ? { lengthMeters: 4, weightKg: 120, elapsedTime: 8 } : undefined;
+    assert.equal(await api.finishRankingRun(run, 100, catchResult), null);
     assert.deepEqual(calls.map(x => x.route), ['ikagetto_start_v1']);
     assert.equal(disk.size, 2);
     reply = accepted;
-    const result = await api.finishRankingRun(run, 100);
+    const result = await api.finishRankingRun(run, 100, catchResult);
     assert.equal(result.rank, 1);
     assert.equal(disk.size, 0);
     assert.deepEqual(calls.map(x => x.route), [
-      'ikagetto_start_v1', 'ikagetto_start_v1', 'ikagetto_finish_v1',
+      'ikagetto_start_v1', 'ikagetto_start_v1', mode === 'fishing' ? 'ikagetto_fishing_finish_v2' : 'ikagetto_finish_v1',
     ]);
     assert.deepEqual(calls[0].body, calls[1].body);
     assert.equal(calls[1].body.p_mode, mode);
