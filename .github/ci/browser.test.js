@@ -190,3 +190,47 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     await browser.close();
   }
 });
+
+test('successful batch waits a minute even when another tab exits', { timeout: 20000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || chromium.executablePath() });
+  try {
+    const ctx = await browser.newContext({ serviceWorkers: 'block' });
+    await ctx.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.href === gameUrl + 'receipt-fixture') return route.fulfill({
+        contentType: 'text/html',
+        body: '<script type="module">import {createReceiptOutbox} from "./src/ranking/receipt-batch.js"; window.outbox=createReceiptOutbox({indexedDB,keyRange:IDBKeyRange,uuid:()=>crypto.randomUUID()});</script>',
+      });
+      if (url.href === gameUrl + 'src/ranking/receipt-batch.js') return route.fulfill({
+        path: resolveGamePath(url), contentType:'application/javascript',
+      });
+      return route.abort();
+    });
+    const open = async () => {
+      const page = await ctx.newPage();
+      await page.goto(gameUrl + 'receipt-fixture');
+      await page.waitForFunction(() => window.outbox);
+      return page;
+    };
+    const [a, b] = await Promise.all([open(), open()]);
+    const now = Date.parse('2026-12-07T14:59:59Z');
+    const lastId = await a.evaluate(async time => {
+      let id;
+      for (let i = 0; i < 31; i++) {
+        id = crypto.randomUUID();
+        await outbox.append(id, time + i * 100, ''); // No rankings or network calls.
+      }
+      return id;
+    }, now);
+    const sent = await a.evaluate(time => outbox.claim(time + 4000, true, 'a'), now);
+    assert.equal(sent.rows.length, 30);
+    assert.equal(await a.evaluate(([packet, time]) => outbox.settle(packet, {
+      status:'accepted', accepted_through:30, rejected:[],
+    }, time + 4001, () => 0.5), [sent, now]), true);
+    assert.equal(await b.evaluate(time => outbox.claim(time + 4002, true, 'b-early'), now), null);
+    assert.equal(await b.evaluate(time => outbox.claim(time + 64000, true, 'b-boundary'), now), null);
+    const remaining = await b.evaluate(time => outbox.claim(time + 64001, true, 'b'), now);
+    assert.equal(remaining.producer, sent.producer);
+    assert.deepEqual(remaining.rows.map(row => [row.seq, row.id, row.day]), [[31, lastId, '2026-12-08']]);
+  } finally { await browser.close(); }
+});
