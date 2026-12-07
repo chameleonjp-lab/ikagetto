@@ -262,7 +262,12 @@ function sync(key) {
       if (job.operation === 'start') {
         if (run.batch === true && !mockRanking) {
           await batch(run.mode).append(run.id, run.startedAt, run.name);
-        } else await sendStart(run);
+        } else {
+          const receipt = await sendStart(run);
+          // Only the documented acknowledgement may release the durable start
+          // or allow its result to advance. An unexpected 2xx body is retryable.
+          if (receipt !== 'accepted' && receipt !== 'duplicate') throw new Error('Unconfirmed ranking start');
+        }
         remove(key);
         return null;
       }
