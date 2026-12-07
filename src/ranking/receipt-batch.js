@@ -58,6 +58,8 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='ikagetto
         const meta=await request(m.get('s'));
         if(!meta || meta.last<=meta.ack || meta.terminal || meta.leaseUntil>now ||
             (meta.due>now && (!force || meta.failures>0))) return null;
+        // A closing tab may send the first batch, but cannot shorten a successful send interval.
+        if(Number.isSafeInteger(meta.lastAcceptedAt) && now<meta.lastAcceptedAt+minute) return null;
         const first=meta.ack+1;
         const rows=await request(e.getAll(keyRange.lowerBound(first),30));
         if(rows.length===0 || rows[0].seq!==first ||
@@ -87,6 +89,7 @@ export function createReceiptOutbox({indexedDB, keyRange, uuid, dbName='ikagetto
           }
           const progressed=ack>s.ack; const complete=ack>=s.last;
           const partial=ack<sent.rows.at(-1).seq;
+          if(progressed) s.lastAcceptedAt=now;
           s.ack=ack;
           s.failures=partial?s.failures+1:0;
           s.due=complete?0:partial?retryAt(now,s.failures,data,random):now+minute;
