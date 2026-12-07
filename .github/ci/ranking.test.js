@@ -72,3 +72,52 @@ test('share posts including the official game link fit X in all 15 languages', (
     }, `${language} long guest comment`);
   }
 });
+
+test('legacy starts and their results wait for an explicit acknowledgement', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const module = await readFile(new URL('../../src/ranking/client.js', import.meta.url), 'utf8');
+  const source = module.replace(/^import[^\n]+\n/u, '').replace(/^export /gmu, '') +
+    '\n({ startRankingRun, finishRankingRun });';
+
+  for (const [mode, unexpected, accepted] of [
+    ['fishing', null, 'duplicate'],
+    ['butcher', false, 'accepted'],
+    ['cooking', { status: 'retry' }, 'accepted'],
+  ]) {
+    const disk = new Map();
+    const calls = [];
+    let reply = unexpected;
+    const id = '10000000-0000-4000-8000-000000000001';
+    const api = runInNewContext(source, {
+      AbortController,
+      crypto: { randomUUID: () => id },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      localStorage: {
+        getItem: key => disk.get(key) ?? null,
+        setItem: (key, value) => disk.set(key, value),
+        removeItem: key => disk.delete(key),
+      },
+      fetch: async (url, options) => {
+        const route = url.split('/').at(-1);
+        calls.push({ route, body: JSON.parse(options.body) });
+        return { ok: true, json: async () =>
+          route === 'ikagetto_start_v1' ? reply : { rank: 1, play_count: 11 } };
+      },
+    });
+    const run = api.startRankingRun(mode, 'fixture');
+    assert.equal(await api.finishRankingRun(run, 100), null);
+    assert.deepEqual(calls.map(x => x.route), ['ikagetto_start_v1']);
+    assert.equal(disk.size, 2);
+    reply = accepted;
+    const result = await api.finishRankingRun(run, 100);
+    assert.equal(result.rank, 1);
+    assert.equal(disk.size, 0);
+    assert.deepEqual(calls.map(x => x.route), [
+      'ikagetto_start_v1', 'ikagetto_start_v1', 'ikagetto_finish_v1',
+    ]);
+    assert.deepEqual(calls[0].body, calls[1].body);
+    assert.equal(calls[1].body.p_mode, mode);
+    assert.equal(calls[2].body.p_run_id, id);
+  }
+});
