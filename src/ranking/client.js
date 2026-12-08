@@ -12,6 +12,7 @@ const queue = new Map();
 const sending = new Map();
 const runResults = new WeakMap();
 const finishObservations = new WeakMap();
+const awaitingBatchStart = new Set();
 
 // Test mode: ?mockRanking=1 keeps every ranking call in memory (nothing is sent or
 // queued), so local checks never write to the real leaderboard.
@@ -191,6 +192,7 @@ function remember(job) {
 
 function remove(key) {
   queue.delete(key);
+  awaitingBatchStart.delete(key);
   try { localStorage.removeItem(key); } catch { /* The server accepts retries safely. */ }
 }
 
@@ -284,11 +286,16 @@ function sync(key) {
           await sender.append(run.id, run.startedAt, run.name);
           status = await sender.getStatus(run.id);
         }
-        if (status.rejected || !status.accepted) {
-          // Preserve the result locally; a definite rejected start is not
-          // resubmitted and is not represented as a ranked result.
+        if (status.rejected) {
+          awaitingBatchStart.delete(key);
+          // Keep the result locally without posting a score for a rejected start.
           return null;
         }
+        if (!status.accepted) {
+          awaitingBatchStart.add(key);
+          return null;
+        }
+        awaitingBatchStart.delete(key);
       }
       const payload = { p_run_id: run.id, p_score: job.score };
       const row = firstRow(job.metrics
@@ -330,7 +337,13 @@ let retryTimer = null;
 
 async function flushBatches(force = false) {
   if (mockRanking) return;
-  if ((await Promise.all([...modes].map(mode => batch(mode).flush(force)))).some(Boolean)) flushQueue();
+  if ((await Promise.all([...modes].map(mode => batch(mode).flush(force)))).some(Boolean)) {
+    flushQueue();
+  } else if (!force && navigator.onLine !== false) {
+    // Another tab may have advanced the shared IndexedDB cursor. Check only
+    // results still waiting for their start, without issuing a new start.
+    for (const key of awaitingBatchStart) void sync(key);
+  }
 }
 
 function flushQueue() {
