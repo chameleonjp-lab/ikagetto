@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { resolve, sep } from 'node:path';
@@ -233,4 +234,74 @@ test('successful batch waits a minute even when another tab exits', { timeout: 2
     assert.equal(remaining.producer, sent.producer);
     assert.deepEqual(remaining.rows.map(row => [row.seq, row.id, row.day]), [[31, lastId, '2026-12-08']]);
   } finally { await browser.close(); }
+});
+
+test('a pending result notices a start accepted in another tab', {timeout: 25000}, async () => {
+ const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || chromium.executablePath()});
+try{
+ for(const mode of ['fishing','butcher','cooking']){
+ const ctx=await browser.newContext({serviceWorkers:'block'});
+ const calls=[];
+ const accepted=new Set();
+ await ctx.route('**/*',async r=>{
+  const url=new URL(r.request().url());
+  if(url.origin!=='https://ika.test') return r.abort('blockedbyclient');
+  if(url.pathname.startsWith('/rest/')){
+   const payload=r.request().postDataJSON(), method=url.pathname.split('/').at(-1); calls.push([method,payload]);
+   if(method==='ikagetto_start_batch_v1'){payload.p_play_ids.forEach(x=>accepted.add(x));return r.fulfill({json:{status:'accepted',accepted_through:payload.p_from+payload.p_play_ids.length-1,rejected:[]}})}
+   assert.match(method,/^ikagetto_(finish_v1|fishing_finish_v2)$/);
+   assert.ok(accepted.has(payload.p_run_id),'finish must follow the same receipt');
+   return r.fulfill({json:[{rank:1,play_count:1}]});
+  }
+  if(['/client.js','/receipt-batch.js'].includes(url.pathname)) {
+   let body=await readFile(resolve(root,'src/ranking',url.pathname.slice(1)),'utf8');
+   if(url.pathname==='/client.js') {
+     body=body.replace('const enrollCountedStarts = false;','const enrollCountedStarts = true;')
+       .replace(/const projectUrl = .*;/,"const projectUrl = 'https://ika.test';")
+       .replace(/const publicKey = .*;/,"const publicKey = 'fixture';");
+   }
+   return r.fulfill({contentType:'application/javascript',body});
+  }
+  return r.fulfill({contentType:'text/html',body:`<script type=module>import * as rank from '/client.js';window.rank=rank</script>`});
+ });
+ await ctx.addInitScript(()=>{
+  const fixed=Date.parse('2026-12-08T14:59:01Z');
+  Date.now=()=>fixed+(window.skew??0);
+  window.ticks=[];
+  window.setInterval=(f)=>window.ticks.push(f);
+  const original=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(k,v){if(window.blockFinish && k.includes(':finish:')) throw new DOMException('fixture','QuotaExceededError'); return original.call(this,k,v);};
+ });
+ const a=await ctx.newPage(), b=await ctx.newPage();
+ for(const p of [a,b]){await p.goto('https://ika.test/');await p.waitForFunction(()=>window.rank)};
+ const id=await a.evaluate(async mode=>{
+  window.blockFinish=true;
+  const run=rank.startRankingRun(mode,'player');
+  const result=rank.finishRankingRun(run,10,{lengthMeters:1,weightKg:1,elapsedTime:1});
+  window.notified=false; rank.watchRankingFinish(result,()=>window.notified=true);
+  if(await result!==null) throw new Error('initial result must be held');
+  return run.id;
+ },mode);
+ assert.deepEqual(calls,[]);
+ for(let i=0;i<60&&!calls.length;i++){
+  await b.evaluate(()=>{window.skew=61000;window.ticks[0]();});
+  await new Promise(r=>setTimeout(r,20));
+ }
+ assert.equal(calls.length,1,'B must accept exactly one batch before the finish');
+ let ready=false;
+ for(let i=0;i<60&&!ready;i++){
+  ready=await b.evaluate(mode=>new Promise((resolve,reject)=>{const r=indexedDB.open('ikagetto-start-receipts:v2:'+mode,1);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const d=r.result; const q=d.transaction('meta').objectStore('meta').get('s');q.onsuccess=()=>{d.close();resolve(q.result?.ack===1)};};}),mode);
+  if(!ready)await new Promise(r=>setTimeout(r,20));
+ }
+ assert.equal(ready,true);
+ assert.equal(calls[0][1].p_play_ids[0],id);
+ assert.equal(calls[0][1].p_play_days[0],'2026-12-08');
+ await a.evaluate(()=>{window.skew=65000;window.ticks[0]();});
+ await a.waitForFunction(()=>window.notified);
+ assert.equal(calls.filter(([kind])=>kind.endsWith('_batch_v1')).length,1);
+ assert.equal(calls.filter(([kind])=>kind.includes('finish')).length,1);
+ assert.equal(calls[0][1].p_mode,mode);
+ await ctx.close();
+ }
+}finally{await browser.close();}
 });
