@@ -296,7 +296,14 @@ try{
  assert.equal(ready,true);
  assert.equal(calls[0][1].p_play_ids[0],id);
  assert.equal(calls[0][1].p_play_days[0],'2026-12-08');
- await a.evaluate(()=>{window.skew=65000;window.ticks[0]();});
+ await a.evaluate(()=>{
+  window.skew=65000;
+  window.dispatchEvent(new Event('pagehide'));
+ });
+ await new Promise(resolve=>setTimeout(resolve,80));
+ assert.equal(calls.filter(([kind])=>kind.includes('finish')).length,0,
+   'pagehide only attempts a durable start batch, not a non-keepalive result');
+ await a.evaluate(()=>window.ticks[0]());
  await a.waitForFunction(()=>window.notified);
  assert.equal(calls.filter(([kind])=>kind.endsWith('_batch_v1')).length,1);
  assert.equal(calls.filter(([kind])=>kind.includes('finish')).length,1);

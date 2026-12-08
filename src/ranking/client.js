@@ -339,7 +339,7 @@ async function flushBatches(force = false) {
   if (mockRanking) return;
   if ((await Promise.all([...modes].map(mode => batch(mode).flush(force)))).some(Boolean)) {
     flushQueue();
-  } else if (navigator.onLine !== false) {
+  } else if (!force && navigator.onLine !== false) {
     // Another tab may have advanced the shared IndexedDB cursor. Check only
     // results still waiting for their start, without issuing a new start.
     for (const key of awaitingBatchStart) void sync(key);
