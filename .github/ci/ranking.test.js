@@ -76,7 +76,9 @@ test('share posts including the official game link fit X in all 15 languages', (
 test('legacy starts and their results wait for an explicit acknowledgement', async () => {
   const { runInNewContext } = await import('node:vm');
   const module = await readFile(new URL('../../src/ranking/client.js', import.meta.url), 'utf8');
-  const source = module.replace(/^import[^\n]+\n/u, '').replace(/^export /gmu, '') +
+  const { makeReceiptBackup } = await import('../../src/ranking/receipt-backup.js');
+  const { createReceiptBatchClient, createReceiptOutbox } = await import('../../src/ranking/receipt-batch.js');
+  const source = module.replace(/^import[^\n]+\n/gmu, '').replace(/^export /gmu, '') +
     '\n({ startRankingRun, finishRankingRun });';
 
   for (const [mode, unexpected, accepted] of [
@@ -89,7 +91,7 @@ test('legacy starts and their results wait for an explicit acknowledgement', asy
     let reply = unexpected;
     const id = '10000000-0000-4000-8000-000000000001';
     const api = runInNewContext(source, {
-      AbortController,
+      AbortController, makeReceiptBackup, createReceiptBatchClient, createReceiptOutbox,
       crypto: { randomUUID: () => id },
       setTimeout: () => 1,
       clearTimeout: () => {},

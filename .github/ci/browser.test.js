@@ -233,6 +233,45 @@ test('successful batch waits a minute even when another tab exits', { timeout: 2
     const remaining = await b.evaluate(time => outbox.claim(time + 64001, true, 'b'), now);
     assert.equal(remaining.producer, sent.producer);
     assert.deepEqual(remaining.rows.map(row => [row.seq, row.id, row.day]), [[31, lastId, '2026-12-08']]);
+    const claim = (page, t, owner) => page.evaluate(([t, owner]) => outbox.claim(t, true, owner), [t, owner]);
+    const settle = (page, packet, t, accepted_through, rejected=[], retry_after_seconds=0) =>
+      page.evaluate(([p, t, a, r, retry]) => outbox.settle(p, {
+        status:'accepted', accepted_through:a, rejected:r, retry_after_seconds:retry,
+      }, t, () => 0.5), [packet, t, accepted_through, rejected, retry_after_seconds]);
+    await settle(b, remaining, now + 64002, 31);
+    let t = now + 130000;
+    const ids = await a.evaluate(async time => {
+      const ids=[];
+      for (let i=0; i<35; i++) {
+        const id=crypto.randomUUID();
+        await outbox.append(id,time,'fixture');
+        ids.push(id);
+      }
+      return ids;
+    }, t);
+    let packet = await claim(a,t,'partial-a');
+    assert.equal(packet.first,32);
+    await settle(a,packet,t,32,[{slot:32,reason:'invalid_play_day'}],90);
+    assert.deepEqual(await b.evaluate(id=>outbox.getStatus(id),ids[0]), {
+      known:true,accepted:false,rejected:'invalid_play_day',
+    });
+    assert.equal(await claim(b,t+89999,'early'),null);
+    t+=90000;
+    for (let ack=33; ack<=36; ack++) {
+      packet = await claim(b,t,'partial-'+ack);
+      assert.ok(packet,'a progressing receipt must not extend the one-minute interval');
+      assert.equal(packet.first,ack);
+      assert.equal(packet.rows[0].id,ids[ack-32]);
+      assert.equal(await claim(a,t,'competing-tab'),null);
+      await settle(b,packet,t,ack);
+      t+=60000;
+    }
+    assert.deepEqual(await a.evaluate(id=>outbox.getStatus(id),ids[0]),{
+      known:true,accepted:false,rejected:'invalid_play_day',
+    });
+    assert.deepEqual(await a.evaluate(id=>outbox.getStatus(id),ids[5]),{
+      known:true,accepted:false,rejected:null,
+    });
   } finally { await browser.close(); }
 });
 
@@ -253,7 +292,7 @@ try{
    assert.ok(accepted.has(payload.p_run_id),'finish must follow the same receipt');
    return r.fulfill({json:[{rank:1,play_count:1}]});
   }
-  if(['/client.js','/receipt-batch.js'].includes(url.pathname)) {
+  if(['/client.js','/receipt-batch.js','/receipt-backup.js'].includes(url.pathname)) {
    let body=await readFile(resolve(root,'src/ranking',url.pathname.slice(1)),'utf8');
    if(url.pathname==='/client.js') {
      body=body.replace('const enrollCountedStarts = false;','const enrollCountedStarts = true;')
@@ -311,4 +350,68 @@ try{
  await ctx.close();
  }
 }finally{await browser.close();}
+});
+
+test('all modes restore a result after the primary storage becomes full and the tab closes', {timeout: 30000}, async () => {
+ const c=await chromium.launch({executablePath:process.env.CHROME_BIN || chromium.executablePath()});
+const base='https://ika.test',results=[];
+try{
+for(const mode of ['fishing','butcher','cooking']){
+ const ctx=await c.newContext({serviceWorkers:'block'});const calls=[], accepted=new Set(), errors=[],unexpected=[];
+ let serving=false;
+ const enabled=(await readFile(resolve(root,'src/ranking/client.js'),'utf8')).replace('const enrollCountedStarts = false;','const enrollCountedStarts = true;').replace(/const projectUrl = .*;/,"const projectUrl = 'https://ika.test';").replace(/const publicKey = .*;/,"const publicKey = 'fixture';");
+ await ctx.route('**/*',async r=>{
+  const u=new URL(r.request().url());
+  if(u.origin!==base){unexpected.push(u.origin);return r.abort();}
+  if(u.pathname.startsWith('/rest/')){
+   const payload=r.request().postDataJSON(), method=u.pathname.split('/').at(-1);calls.push([method,payload]);
+   if(method==='ikagetto_start_batch_v1'){
+    if(!serving)return r.fulfill({status:503,json:{}});
+    payload.p_play_ids.forEach(x=>accepted.add(x));return r.fulfill({json:{status:'accepted',accepted_through:payload.p_from+payload.p_play_ids.length-1,rejected:[]}});
+   }
+   assert.match(method, /^ikagetto_(finish_v1|fishing_finish_v2)$/);
+   assert.ok(accepted.has(payload.p_run_id),'finish must follow the same receipt');
+   return r.fulfill({json:[{rank:1,play_count:1}]});
+  }
+  if(u.pathname==='/client.js')return r.fulfill({contentType:'text/javascript',body:enabled});
+  if(u.pathname==='/client-off.js')return r.fulfill({contentType:'text/javascript',body:enabled.replace('const enrollCountedStarts = true;','const enrollCountedStarts = false;')});
+  if(u.pathname==='/receipt-batch.js'||u.pathname==='/receipt-backup.js')return r.fulfill({contentType:'text/javascript',body:await readFile(resolve(root,'src/ranking',u.pathname.slice(1)),'utf8')});
+  return r.fulfill({contentType:'text/html',body:`<script type=module>import * as rank from '${u.searchParams.has('off')?'/client-off.js':'/client.js'}';window.rank=rank</script>`});
+ });
+ await ctx.addInitScript(()=>{
+  const fixed=Date.parse('2026-12-08T14:59:55Z');Date.now=()=>fixed+(window.skew??0);window.ticks=[];window.setInterval=f=>window.ticks.push(f);
+  const setter=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(k,v){if(k.includes(':pending-v1:'))throw new DOMException('fixture storage is full','QuotaExceededError');return setter.call(this,k,v);};
+ });
+ const open=async off=>{const p=await ctx.newPage();p.on('pageerror',e=>errors.push(e.message));await p.goto(base+(off?'/?off':''));await p.waitForFunction(()=>!!window.rank);return p;};
+ const a=await open(false);
+ const id=await a.evaluate(async mode=>{
+  const run=rank.startRankingRun(mode,'固定名');
+  const x=await rank.finishRankingRun(run,10,{lengthMeters:1,weightKg:1,elapsedTime:1});
+  if(x!==null)throw Error('premature finish');
+  return run.id;
+ },mode);
+ assert.deepEqual(calls,[]);
+ await a.close();serving=true;
+ const b=await open(true);
+ for(let i=0;i<40&&!calls.some(([m])=>m.includes('finish'));i++){
+  await b.evaluate(()=>{window.skew=80000;for(const t of window.ticks)t();});
+  await new Promise(r=>setTimeout(r,23));
+ }
+ const starts=calls.filter(([m])=>m.endsWith('batch_v1'));
+ const ends=calls.filter(([m])=>m.includes('finish'));
+ console.log(JSON.stringify({mode,starts:starts.length,ends:ends.length,jst:starts[0]?.[1]?.p_play_days,unexpected,errors}));
+ assert.equal(starts.length,1);
+ assert.equal(starts[0][1].p_play_ids[0],id);
+ assert.equal(starts[0][1].p_play_days[0],'2026-12-08');
+ assert.equal(starts[0][1].p_mode,mode);
+ assert.equal(ends.length,1);
+ assert.equal(ends[0][1].p_run_id,id);
+ assert.equal(ends[0][1].p_score,10);
+ assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
+ results.push(mode);await ctx.close();
+}
+ console.log(JSON.stringify({passed:results}));
+}finally { await c.close(); }
+
 });
