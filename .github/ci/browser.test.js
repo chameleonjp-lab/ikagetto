@@ -233,6 +233,42 @@ test('successful batch waits a minute even when another tab exits', { timeout: 2
     const remaining = await b.evaluate(time => outbox.claim(time + 64001, true, 'b'), now);
     assert.equal(remaining.producer, sent.producer);
     assert.deepEqual(remaining.rows.map(row => [row.seq, row.id, row.day]), [[31, lastId, '2026-12-08']]);
+    const claim = (page, t, owner) => page.evaluate(([t, owner]) => outbox.claim(t, true, owner), [t, owner]);
+    const settle = (page, packet, t, accepted_through, rejected=[], retry_after_seconds=0) =>
+      page.evaluate(([p, t, a, r, retry]) => outbox.settle(p, {
+        status:'accepted', accepted_through:a, rejected:r, retry_after_seconds:retry,
+      }, t, () => 0.5), [packet, t, accepted_through, rejected, retry_after_seconds]);
+    await settle(b, remaining, now + 64002, 31);
+    let t = now + 130000;
+    const ids = await a.evaluate(async time => {
+      const ids=[];
+      for (let i=0; i<35; i++) {
+        const id=crypto.randomUUID();
+        await outbox.append(id,time,'fixture');
+        ids.push(id);
+      }
+      return ids;
+    }, t);
+    let packet = await claim(a,t,'partial-a');
+    assert.equal(packet.first,32);
+    await settle(a,packet,t,32,[{slot:32,reason:'invalid_play_day'}],90);
+    assert.deepEqual(await b.evaluate(id=>outbox.getStatus(id),ids[0]), {
+      known:true,accepted:false,rejected:'invalid_play_day',
+    });
+    assert.equal(await claim(b,t+89999,'early'),null);
+    t+=90000;
+    for (let ack=33; ack<=36; ack++) {
+      packet = await claim(b,t,'partial-'+ack);
+      assert.ok(packet,'a progressing receipt must not extend the one-minute interval');
+      assert.equal(packet.first,ack);
+      assert.equal(packet.rows[0].id,ids[ack-32]);
+      assert.equal(await claim(a,t,'competing-tab'),null);
+      await settle(b,packet,t,ack);
+      t+=60000;
+    }
+    assert.deepEqual(await a.evaluate(id=>outbox.getStatus(id),ids[5]),{
+      known:true,accepted:false,rejected:null,
+    });
   } finally { await browser.close(); }
 });
 
