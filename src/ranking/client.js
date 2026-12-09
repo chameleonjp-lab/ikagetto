@@ -1,3 +1,4 @@
+import { makeReceiptBackup } from "./receipt-backup.js";
 import { createReceiptBatchClient, createReceiptOutbox } from './receipt-batch.js';
 
 // Ship with the dedicated server path disabled until migration and real
@@ -10,6 +11,11 @@ const queuePrefix = 'ikagetto:ranking:pending-v1:';
 const modes = new Set(['fishing', 'butcher', 'cooking']);
 const queue = new Map();
 const sending = new Map();
+const needsDurable = new Set();
+const recovered = new Set();
+const conflicts = new Set();
+const ownership = new Map();
+let ownerId;
 const runResults = new WeakMap();
 const finishObservations = new WeakMap();
 const awaitingBatchStart = new Set();
@@ -75,7 +81,7 @@ function readStorage(key) {
 }
 
 function writeStorage(key, value) {
-  try { localStorage.setItem(key, value); } catch { /* The in-memory queue remains available. */ }
+  try { localStorage.setItem(key, value); return true; } catch { return false; }
 }
 
 function validName(name) {
@@ -183,17 +189,94 @@ function boardRecords(mode, rows) {
   }));
 }
 
+function sameJob(a, b) {
+  return a && b && a.operation === b.operation && a.run?.mode === b.run?.mode &&
+    a.run?.name === b.run?.name && a.run?.id === b.run?.id &&
+    a.run?.batch === b.run?.batch && a.run?.startedAt === b.run?.startedAt &&
+    a.score === b.score && a.metrics?.length_meters === b.metrics?.length_meters &&
+    a.metrics?.weight_kg === b.metrics?.weight_kg && a.metrics?.elapsed_ms === b.metrics?.elapsed_ms;
+}
+
+let backup;
+function getBackup() {
+  if (mockRanking || !globalThis.indexedDB) return null;
+  backup ??= makeReceiptBackup(globalThis.indexedDB, sameJob);
+  return backup;
+}
+function releaseOwnership(key) {
+  const entry = ownership.get(key);
+  if (!entry) return;
+  ownership.delete(key);
+  entry.release();
+}
+
+function acquireOwnership(key) {
+  const locks = globalThis.navigator?.locks;
+  if (!locks?.request) return null;
+  const current = ownership.get(key);
+  if (current) return current.ready;
+  let release, ready;
+  const hold = new Promise(resolve => { release = resolve; });
+  const entry = { ready: new Promise(resolve => { ready = resolve; }), release };
+  ownership.set(key, entry);
+  Promise.resolve().then(() => locks.request(key, { ifAvailable: true }, lock => {
+    if (!lock || ownership.get(key) !== entry) {
+      if (ownership.get(key) === entry) ownership.delete(key);
+      ready(false);
+      return;
+    }
+    ready(true);
+    return hold;
+  })).catch(() => {
+    if (ownership.get(key) === entry) ownership.delete(key);
+    ready(false);
+  });
+  return entry.ready;
+}
+
 function remember(job) {
   const key = queuePrefix + job.operation + ':' + job.run.id;
+  const old = queue.get(key);
+  if (old && !sameJob(old, job)) { conflicts.add(key); return key; }
   queue.set(key, job);
-  if (!mockRanking) writeStorage(key, JSON.stringify(job));
+  if (!mockRanking && !writeStorage(key, JSON.stringify(job))) needsDurable.add(key);
   return key;
 }
 
-function remove(key) {
+async function remove(key) {
+  const job = queue.get(key);
+  if (job && recovered.has(key)) {
+    try { await getBackup()?.remove(key, job); }
+    catch { /* A retry uses the same immutable server id. */ }
+  }
+  releaseOwnership(key);
   queue.delete(key);
   awaitingBatchStart.delete(key);
+  needsDurable.delete(key);
+  recovered.delete(key);
   try { localStorage.removeItem(key); } catch { /* The server accepts retries safely. */ }
+}
+
+function validJob(key, job) {
+  return job && ['start', 'finish'].includes(job.operation) &&
+    modes.has(job.run?.mode) && validName(job.run.name) &&
+    /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(job.run.id) &&
+    key === queuePrefix + job.operation + ':' + job.run.id &&
+    (job.run.batch !== true || (Number.isSafeInteger(job.run.startedAt) && job.run.startedAt >= 0)) &&
+    (job.operation === 'start' || (validScore(job.score, job.run.mode) &&
+      (job.metrics == null || (job.run.mode === 'fishing' && validMetrics(job.metrics)))));
+}
+
+async function restoreBackup() {
+  try {
+    for (const {key,job} of await getBackup()?.pending() ?? []) {
+      if (!validJob(key, job)) continue;
+      const local = queue.get(key);
+      if (local && !sameJob(local, job)) { conflicts.add(key); continue; }
+      if (!local) queue.set(key, job);
+      recovered.add(key);
+    }
+  } catch { /* Keep unreadable jobs in their original local storage. */ }
 }
 
 function restoreQueue() {
@@ -204,12 +287,7 @@ function restoreQueue() {
       if (!key?.startsWith(queuePrefix) || queue.has(key)) continue;
       try {
         const job = JSON.parse(readStorage(key));
-        if (job && ['start', 'finish'].includes(job.operation) &&
-          modes.has(job.run?.mode) && validName(job.run.name) &&
-          /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(job.run.id) &&
-          key === queuePrefix + job.operation + ':' + job.run.id &&
-          (job.operation === 'start' || (validScore(job.score, job.run.mode) &&
-            (job.metrics == null || (job.run.mode === 'fishing' && validMetrics(job.metrics)))))) {
+        if (validJob(key, job)) {
           queue.set(key, job);
         }
       } catch { /* Ignore only this damaged item. */ }
@@ -260,6 +338,41 @@ function sync(key) {
 
   const operation = async () => {
     try {
+      if (conflicts.has(key)) return null;
+      const journal = getBackup();
+      // Reserve locally recovered work for the current tab until it sends or
+      // goes away. A second tab must not race a page still displaying a result.
+      if (needsDurable.has(key)) {
+        const owned = acquireOwnership(key);
+        if (owned && !await owned) { scheduleRetry(); return null; }
+        if (!await journal?.put(key, job)) { releaseOwnership(key); scheduleRetry(); return null; }
+        recovered.add(key);
+        needsDurable.delete(key);
+      }
+      const alternate = await journal?.get(key);
+      if (alternate && !sameJob(alternate.job, job)) {
+        releaseOwnership(key);
+        conflicts.add(key);
+        return null;
+      }
+      if (alternate) recovered.add(key);
+      if (recovered.has(key)) {
+        const owned = acquireOwnership(key);
+        if (owned && !await owned) return null;
+        const saved = await journal?.get(key);
+        if (!saved) {
+          // The tab that held the lock committed the result and removed its
+          // exact backup. Retire this stale in-memory copy without resending.
+          releaseOwnership(key);
+          queue.delete(key);
+          recovered.delete(key);
+          awaitingBatchStart.delete(key);
+          return null;
+        }
+        if (!sameJob(saved.job, job)) { conflicts.add(key); releaseOwnership(key); return null; }
+        if (!owned && !await journal.claim(key, job, (ownerId ??= crypto.randomUUID()), Date.now()))
+          return null;
+      }
       const { run } = job;
       if (job.operation === 'start') {
         if (run.batch === true && !mockRanking) {
@@ -270,7 +383,7 @@ function sync(key) {
           // or allow its result to advance. An unexpected 2xx body is retryable.
           if (receipt !== 'accepted' && receipt !== 'duplicate') throw new Error('Unconfirmed ranking start');
         }
-        remove(key);
+        await remove(key);
         return null;
       }
 
@@ -308,15 +421,15 @@ function sync(key) {
         : await rpc('ikagetto_finish_v1', payload));
       return { rank: row.rank == null ? null : count(row.rank), play_count: count(row.play_count) };
     } catch (error) {
-      if (error.permanent) remove(key);
+      if (error.permanent) await remove(key);
       else scheduleRetry();
       return null;
     }
   };
 
-  const promise = operation().then(result => {
+  const promise = operation().then(async result => {
     if (job.operation === 'finish' && result) {
-      remove(key);
+      await remove(key);
       const state = runResults.get(job.run);
       if (state) {
         state.finished = result;
@@ -337,17 +450,20 @@ let retryTimer = null;
 
 async function flushBatches(force = false) {
   if (mockRanking) return;
+  if (!force) await restoreBackup();
   if ((await Promise.all([...modes].map(mode => batch(mode).flush(force)))).some(Boolean)) {
-    flushQueue();
+    if (!force) void flushQueue();
   } else if (!force && navigator.onLine !== false) {
     // Another tab may have advanced the shared IndexedDB cursor. Check only
     // results still waiting for their start, without issuing a new start.
     for (const key of awaitingBatchStart) void sync(key);
+    for (const key of recovered) void sync(key);
   }
 }
 
-function flushQueue() {
+async function flushQueue() {
   restoreQueue();
+  await restoreBackup();
   for (const key of queue.keys()) void sync(key);
 }
 
@@ -401,7 +517,11 @@ export function watchRankingFinish(pending, listener) {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => { flushQueue(); void flushBatches(); });
-  window.addEventListener('pagehide', () => void flushBatches(true));
+  window.addEventListener('pagehide', () => {
+    // Keepalive sends begins only. The next active tab can resume saved scores.
+    for (const key of ownership.keys()) if (!sending.has(key)) releaseOwnership(key);
+    void flushBatches(true);
+  });
   window.addEventListener('pageshow', () => { flushQueue(); void flushBatches(); });
   if (!mockRanking) setInterval(() => void flushBatches(), 5_000);
   document.addEventListener('visibilitychange', () => {
