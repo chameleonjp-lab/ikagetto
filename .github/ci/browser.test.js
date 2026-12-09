@@ -266,6 +266,9 @@ test('successful batch waits a minute even when another tab exits', { timeout: 2
       await settle(b,packet,t,ack);
       t+=60000;
     }
+    assert.deepEqual(await a.evaluate(id=>outbox.getStatus(id),ids[0]),{
+      known:true,accepted:false,rejected:'invalid_play_day',
+    });
     assert.deepEqual(await a.evaluate(id=>outbox.getStatus(id),ids[5]),{
       known:true,accepted:false,rejected:null,
     });
