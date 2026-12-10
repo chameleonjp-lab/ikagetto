@@ -495,7 +495,7 @@ export class ButcherGame {
     this.active = true;
     this.mode = 'PLAY';
     this.rankingPlayerName = playerName;
-    this.rankingRun = startRankingRun('butcher', playerName);
+    this.rankingRun = null;
     this.rankingResult.clear();
     this.stepIdx = 0;
     this.subCount = 0;
@@ -511,6 +511,7 @@ export class ButcherGame {
     this.elResScreen.classList.add('hidden');
     this.guideCanvas.style.pointerEvents = 'auto';
     this._refreshStepUI();
+    this.rankingRun = startRankingRun('butcher', playerName);
   }
 
   hide() {

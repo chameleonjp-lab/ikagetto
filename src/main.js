@@ -325,13 +325,14 @@ function startFishing() {
   manualSwapToggle = false;
   inspectCamInitialized = false;
   fishingPlayerName = getPlayerName();
-  fishingRun = startRankingRun('fishing', fishingPlayerName);
+  fishingRun = null;
   fishingRanking = null;
   tutorial.beginPlay(GuideStore.beginPlay());
   hud.setGuideEnabled(GuideStore.nextEnabled());
   hud.hideAll();
   const snapshot = engine.startGame({ forceLength: debugForcedLength() });
   useSquidFor(snapshot.specimen);
+  fishingRun = startRankingRun('fishing', fishingPlayerName);
 }
 
 function recordFishingResult(result) {
