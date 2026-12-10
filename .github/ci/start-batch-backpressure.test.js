@@ -21,7 +21,7 @@ test('all three staged start modes honor a gateway Retry-After and keep original
     await ctx.route('**/*',route=>{
       const req=route.request(),u=new URL(req.url());
       if(u.origin===origin&&u.pathname==='/'){
-        return route.fulfill({contentType:'text/html',body:'<script type="module">import * as game from "/client.js";window.game=game;</script>'});
+        return route.fulfill({contentType:'text/html',body:'<script type="module">import * as game from "/client.js'+(u.searchParams.has('off')?'?off':'')+'";window.game=game;</script>'});
       }
       if(u.origin===origin&&u.pathname.match(/^\/[a-z-]+\.js$/)){
         const code=modules.get(u.pathname.slice(1,-3));
@@ -33,7 +33,9 @@ test('all three staged start modes honor a gateway Retry-After and keep original
         sent.set(body.p_mode,[...previous,body]);
         return previous.length
           ? route.fulfill({json:{status:'accepted',accepted_through:body.p_from+body.p_play_ids.length-1,rejected:[]}})
-          : route.fulfill({status:429,contentType:'text/html',headers:{'Retry-After':'120'},body:'<p>fixture gateway throttling</p>'});
+          : route.fulfill({status:body.p_mode==='butcher'?503:429,contentType:'text/html',
+              headers:{'Retry-After':body.p_mode==='butcher'?new Date(started+180000).toUTCString():'120'},
+              body:'<p>fixture gateway throttling</p>'});
       }
       unexpected.push(u.href);return route.abort();
     });
@@ -42,7 +44,7 @@ test('all three staged start modes honor a gateway Retry-After and keep original
       window.tickBatch=null;
       window.setInterval=(fn,ms)=>{if(ms===5000)window.tickBatch=fn;return 1;};
     },started);
-    const page=await ctx.newPage();
+    let page=await ctx.newPage();
     await page.goto(origin);
     await page.waitForFunction(()=>window.game&&window.tickBatch);
     const runs=await page.evaluate(modes=>modes.map(mode=>game.startRankingRun(mode,'')),modes);
@@ -52,7 +54,26 @@ test('all three staged start modes honor a gateway Retry-After and keep original
     await page.waitForTimeout(200);
     await now(page,60000);
     await until(3);
-    await page.waitForTimeout(160);
+    const cooldowns=()=>page.evaluate(modes=>Promise.all(modes.map(mode=>new Promise((resolve,reject)=>{
+      const r=indexedDB.open('ikagetto-start-receipts:v2:'+mode);
+      r.onerror=()=>reject(r.error);
+      r.onsuccess=()=>{
+        const db=r.result, q=db.transaction('meta').objectStore('meta').get('s');
+        q.onerror=()=>{db.close();reject(q.error);};
+        q.onsuccess=()=>{db.close();resolve(q.result?.due);};
+      };
+    }))),modes);
+    let due;
+    for(let i=0;i<75;i++){
+      due=await cooldowns();
+      if(due.every(v=>v===started+180000))break;
+      await page.waitForTimeout(25);
+    }
+    assert.deepEqual(due,[started+180000,started+180000,started+180000]);
+    await page.close();
+    page=await ctx.newPage();
+    await page.goto(origin+'/?off');
+    await page.waitForFunction(()=>window.game&&window.tickBatch);
     await now(page,179999);
     await page.waitForTimeout(160);
     assert.equal(size(),3,'the header applies before any JSON decoder runs');
@@ -75,6 +96,6 @@ test('all three staged start modes honor a gateway Retry-After and keep original
     await now(page,300000);await page.waitForTimeout(150);
     assert.equal(size(),6,'accepted totals must not resend');
     assert.deepEqual(unexpected,[]);
-    console.log('fishing, butcher, cooking: 429 HTML with Retry-After; same IDs and original JST day; zero external requests.');
+    console.log('fishing, butcher, cooking: 429/503 HTML with numeric/date Retry-After; reopen OFF keeps IDs and JST day; zero external requests.');
   } finally { await browser.close(); }
 });
