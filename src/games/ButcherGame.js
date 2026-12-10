@@ -492,10 +492,10 @@ export class ButcherGame {
   }
 
   start(playerName = '') {
+    this.rankingRun = null;
     this.active = true;
     this.mode = 'PLAY';
     this.rankingPlayerName = playerName;
-    this.rankingRun = null;
     this.rankingResult.clear();
     this.stepIdx = 0;
     this.subCount = 0;

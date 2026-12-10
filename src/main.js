@@ -319,13 +319,13 @@ tutorial.onBeforeStep = (step) => { if (step.needGauges) hud.openGauges(); };
 const fishingResultScene = new FishingResultScene();
 
 function startFishing() {
+  fishingRun = null;
   audio.initOnGesture();
   activeAppMode = 'FISHING';
   userSwappedInFight = false;
   manualSwapToggle = false;
   inspectCamInitialized = false;
   fishingPlayerName = getPlayerName();
-  fishingRun = null;
   fishingRanking = null;
   tutorial.beginPlay(GuideStore.beginPlay());
   hud.setGuideEnabled(GuideStore.nextEnabled());
