@@ -39,7 +39,7 @@ function render() {
   for (const [id, key] of Object.entries(labels)) $(id).textContent = rankText(key);
   document.title = `イカゲット – ${rankText('ranking')}`;
   $('go-home').href = `./?lang=${encodeURIComponent(getLanguage())}`;
-  const detailUrl = new URL('https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html');
+  const detailUrl = new URL((globalThis.location?.origin === "https://chameleonjp.com" ? 'https://chameleonjp.com/chameleonjp_lab/ranking.html' : 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html'));
   detailUrl.search = new URLSearchParams({ game: 'ikagetto', lang: getLanguage(), mode });
   $('ranking-details').href = detailUrl;
   detailUrl.searchParams.set('mode', 'hall');

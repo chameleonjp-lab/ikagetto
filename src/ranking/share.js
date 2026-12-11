@@ -41,7 +41,7 @@ function shortenComment(comment, budget) {
 export function getRankingHref(mode = 'fishing') {
   const selected = ['fishing', 'butcher', 'cooking'].includes(mode) ? mode : 'fishing';
   const params = new URLSearchParams({ game: 'ikagetto', lang: getLanguage(), mode: selected });
-  return `https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?${params}`;
+  return (globalThis.location?.origin === "https://chameleonjp.com" ? `https://chameleonjp.com/chameleonjp_lab/ranking.html?${params}` : `https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?${params}`);
 }
 
 export function formatPosition(rank, count) {
