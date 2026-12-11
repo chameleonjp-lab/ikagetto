@@ -100,7 +100,7 @@ test('all three staged start modes honor a gateway Retry-After and keep original
   } finally { await browser.close(); }
 });
 
-test('legacy starts honor seconds and dates after restart without holding a separate mode', {timeout:15000},async()=>{
+for(const denied of [false,true]) test('legacy starts honor seconds and dates after restart; primary writes refused: '+denied, {timeout:15000},async()=>{
 const browser=await chromium.launch({args:['--no-sandbox'],...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})});
 const origin='https://ikagetto-legacy.test';
 const rpc='https://ikagetto-isolated-rpc.test';
@@ -112,6 +112,13 @@ let now=clock,calls=[];
 const wait=async(check)=>{for(let i=0;i<70;i++){if(await check())return;await new Promise(r=>setTimeout(r,40));}throw Error('isolated observation missing');};
 try{
 const c=await browser.newContext({serviceWorkers:'block'});
+if(denied)await c.addInitScript(()=>{
+ const put=Storage.prototype.setItem;
+ Storage.prototype.setItem=function(k,v){
+  if(k.startsWith('ikagetto:ranking:pending-v1:')||k.startsWith('ikagetto:ranking:legacy-hold-v1:'))throw new DOMException('fixture denied','QuotaExceededError');
+  return put.call(this,k,v);
+ };
+});
 const headers={'access-control-allow-origin':origin,'access-control-allow-headers':'apikey,content-type','access-control-allow-methods':'POST,OPTIONS','access-control-expose-headers':'retry-after'};
 await c.route('**/*',async route=>{
  const req=route.request(),u=new URL(req.url());
@@ -127,12 +134,30 @@ await c.route('**/*',async route=>{
 async function open(){const p=await c.newPage();await p.goto(origin);await p.waitForFunction(()=>window.game);return p;}
 const p=await open();
 const runs=await p.evaluate(()=>['fishing','butcher','cooking'].map(mode=>game.startRankingRun(mode,'')));
-await wait(()=>calls.length===3);await new Promise(r=>setTimeout(r,220));await p.close();
+await wait(()=>calls.length===3);
+if(denied){
+ const backupRows=p=>p.evaluate(async()=>{
+  const m=await import('/receipt-backup.js');
+  return m.makeReceiptBackup(indexedDB,()=>false).pending();
+ });
+ await wait(async()=>{
+  const [f,b]=await p.evaluate(async()=>{
+   const m=await import('/receipt-backup.js'), db=m.makeReceiptBackup(indexedDB,()=>false);
+   return Promise.all([db.legacyDue('fishing'),db.legacyDue('butcher')]);
+  });
+  const rows=await backupRows(p);
+  return f===clock+600000&&b===f&&rows.length===2&&rows.every(x=>x.job.operation==='start');
+ });
+}
+await new Promise(r=>setTimeout(r,220));await p.close();
 now=clock+65000;const q=await open();await new Promise(r=>setTimeout(r,280));assert.equal(calls.length,3,'must not replay either held legacy start at +65s');
 const wake=(p,t)=>p.evaluate(t=>{window.fixtureNow=t; window.dispatchEvent(new Event('online'));},t);
 await wake(q,clock+599999);await new Promise(r=>setTimeout(r,150));assert.equal(calls.length,3);
 await wake(q,clock+600000);await wait(()=>calls.length>=5);
 await wake(q,clock+750000);await new Promise(r=>setTimeout(r,120));assert.equal(calls.length,5);
+if(denied)await wait(async()=>(await q.evaluate(async()=>{
+ const m=await import('/receipt-backup.js');return m.makeReceiptBackup(indexedDB,()=>false).pending();
+})).length===0);
 for(const run of runs)assert.deepEqual(calls.filter(x=>x.p_mode===run.mode).map(x=>x.p_run_id),Array(run.mode==='cooking'?1:2).fill(run.id));
 console.log('PASS all modes: numeric/date 600s wait; cooking not held; same IDs; no later replay.');
 }finally{await browser.close();}
