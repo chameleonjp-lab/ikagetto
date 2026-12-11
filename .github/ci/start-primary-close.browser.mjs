@@ -23,6 +23,7 @@ try {
   for (const mode of ['fishing','butcher','cooking']) for(const fault of ['refused','stalled']){
     const ctx=await browser.newContext({serviceWorkers:'block'});
     const errors=[],unexpected=[],posts=[];
+    const throttle=mode==='cooking'&&fault==='refused';
     let release;
     const gate=new Promise(resolve=>{release=resolve;});
     try {
@@ -49,7 +50,9 @@ try {
         if(u.origin===base&&u.pathname==='/favicon.ico')return r.fulfill({status:204});
         if(u.origin===base&&u.pathname==='/rest/v1/rpc/ikagetto_start_v1'){
           posts.push(r.request().postDataJSON());
+          const first=posts.length===1;
           await gate;
+          if(throttle&&first)return r.fulfill({status:503,headers:{'Retry-After':'120'},body:'fixture overload'});
           return r.fulfill({json:'accepted'});
         }
         unexpected.push(u.href);return r.abort();
@@ -74,10 +77,20 @@ try {
       for(let i=0;i<100&&posts.length===0;i++)await new Promise(r=>setTimeout(r,20));
       assert.equal(posts.length,1);
       release();
+      if(throttle){
+        const dueKey='ikagetto:ranking:legacy-hold-v1:'+mode;
+        const deadline=at+5000+120000;
+        await Promise.all(tabs.map(t=>t.waitForFunction(({dueKey,deadline})=>Number(localStorage.getItem(dueKey))===deadline,{dueKey,deadline})));
+        await Promise.all(tabs.map(t=>t.evaluate(ts=>{window.time=ts;window.dispatchEvent(new Event('online'));},deadline-1)));
+        await Promise.all(tabs.map(t=>t.evaluate(async k=>{await navigator.locks?.request(k,()=>{});},key)));
+        assert.equal(posts.length,1,'before the server deadline neither tab retries');
+        await Promise.all(tabs.map(t=>t.evaluate(ts=>{window.time=ts;window.dispatchEvent(new Event('online'));},deadline)));
+      }
       await Promise.all(tabs.map(t=>t.waitForFunction(k=>localStorage.getItem(k)===null,key)));
       await Promise.all(tabs.map(t=>t.evaluate(()=>window.dispatchEvent(new Event('online')))));
       await Promise.all(tabs.map(t=>t.evaluate(async k=>{await navigator.locks?.request(k,()=>{});},key)));
-      assert.deepEqual(posts,[{p_run_id:run.id,p_mode:run.mode,p_display_name:run.name||null}]);
+      const payload={p_run_id:run.id,p_mode:run.mode,p_display_name:run.name||null};
+      assert.deepEqual(posts,throttle?[payload,payload]:[payload]);
       assert.deepEqual(errors,[]);
       assert.deepEqual(unexpected,[]);
       console.log(engine,mode,fault,'passed');
