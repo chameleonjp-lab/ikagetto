@@ -15,6 +15,8 @@ const needsDurable = new Set();
 const recovered = new Set();
 const conflicts = new Set();
 const ownership = new Map();
+const legacyHolds = new Map();
+const legacyHoldPrefix = 'ikagetto:ranking:legacy-hold-v1:';
 let ownerId;
 const runResults = new WeakMap();
 const finishObservations = new WeakMap();
@@ -121,13 +123,15 @@ async function rpc(route, params = {}, keepalive = false) {
       body: JSON.stringify(params),
       signal: controller.signal,
     });
-    if (route === 'ikagetto_start_batch_v1' && [429, 503].includes(response.status)) {
+    if ((route === 'ikagetto_start_batch_v1' || route === 'ikagetto_start_v1') && [429, 503].includes(response.status)) {
       // A gateway may answer with HTML or an empty body. Read pacing before
       // trying to decode any body, and keep the original batch in the queue.
       const header = response.headers.get('retry-after')?.trim() ?? '';
       const seconds = /^\d+$/.test(header) ? Number(header) : (Date.parse(header) - Date.now()) / 1000;
       void response.body?.cancel().catch(() => {});
-      return { status: 'retry', retry_after_seconds: Number.isFinite(seconds) ? Math.max(0, Math.min(3600, seconds)) : 0 };
+      const delay = Number.isFinite(seconds) ? Math.max(0, Math.min(3600, seconds)) : 0;
+      if (route === 'ikagetto_start_batch_v1') return { status: 'retry', retry_after_seconds: delay };
+      throw Object.assign(new Error('Legacy start temporarily deferred'), { retryAt: Math.ceil(Date.now() + delay * 1000) });
     }
     const data = await response.json();
     if (!response.ok) {
@@ -331,6 +335,26 @@ function batch(mode) {
   return batches.get(mode);
 }
 
+function localLegacyDue(mode) {
+  const disk = Number(readStorage(legacyHoldPrefix + mode));
+  return Math.max(legacyHolds.get(mode) ?? 0, Number.isSafeInteger(disk) && disk >= 0 ? disk : 0);
+}
+async function legacyDue(mode) {
+  const local = localLegacyDue(mode);
+  try { return Math.max(local, (await getBackup()?.legacyDue(mode)) ?? 0); }
+  catch { return local; }
+}
+async function deferLegacy(mode, due) {
+  const next = Math.max(localLegacyDue(mode), due);
+  legacyHolds.set(mode, next);
+  writeStorage(legacyHoldPrefix + mode, String(next));
+  try {
+    const durable = await getBackup()?.deferLegacy(mode, next);
+    if (Number.isSafeInteger(durable) && durable > next) legacyHolds.set(mode, durable);
+  } catch { /* LocalStorage or the current tab can still retain the deadline. */ }
+  return legacyHolds.get(mode);
+}
+
 function sendStart(run) {
   return rpc('ikagetto_start_v1', {
     p_run_id: run.id,
@@ -347,6 +371,13 @@ function sync(key) {
   const operation = async () => {
     try {
       if (conflicts.has(key)) return null;
+      if (job.operation === 'start' && job.run.batch !== true && !mockRanking) {
+        const due = await legacyDue(job.run.mode);
+        if (due > Date.now()) {
+          scheduleRetry(due - Date.now());
+          return null;
+        }
+      }
       const journal = getBackup();
       // Reserve locally recovered work for the current tab until it sends or
       // goes away. A second tab must not race a page still displaying a result.
@@ -430,7 +461,10 @@ function sync(key) {
       return { rank: row.rank == null ? null : count(row.rank), play_count: count(row.play_count) };
     } catch (error) {
       if (error.permanent) await remove(key);
-      else scheduleRetry();
+      else if (job.operation === 'start' && job.run.batch !== true && Number.isSafeInteger(error.retryAt) && error.retryAt > Date.now()) {
+        const due = await deferLegacy(job.run.mode, error.retryAt);
+        scheduleRetry(Math.max(0,due-Date.now()));
+      } else scheduleRetry();
       return null;
     }
   };
@@ -455,6 +489,7 @@ function sync(key) {
 }
 
 let retryTimer = null;
+let retryScheduledAt = Infinity;
 
 async function flushBatches(force = false) {
   if (mockRanking) return;
@@ -475,12 +510,16 @@ async function flushQueue() {
   for (const key of queue.keys()) void sync(key);
 }
 
-function scheduleRetry() {
-  if (retryTimer != null) return;
+function scheduleRetry(delay = 20000) {
+  const target = Date.now() + delay;
+  if (retryTimer != null && target >= retryScheduledAt) return;
+  clearTimeout(retryTimer);
+  retryScheduledAt = target;
   retryTimer = setTimeout(() => {
     retryTimer = null;
+    retryScheduledAt = Infinity;
     if (queue.size && navigator.onLine !== false) flushQueue();
-  }, 20000);
+  }, delay);
 }
 
 export function startRankingRun(mode, name = getPlayerName()) {
