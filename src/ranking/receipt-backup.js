@@ -50,6 +50,19 @@ export function makeReceiptBackup(dbFactory, matches, dbName = "ikagetto:ranking
   }
   return {
     get(key) { return tx("readonly", store => readRequest(store.get(key))); },
+    async legacyDue(mode) {
+      const row = await tx("readonly", store => readRequest(store.get("legacy-hold:" + mode)));
+      return Number.isSafeInteger(row?.due) ? row.due : 0;
+    },
+    async deferLegacy(mode, due) {
+      return tx("readwrite", async store => {
+        const key = "legacy-hold:" + mode;
+        const prior = await readRequest(store.get(key));
+        const value = Math.max(Number.isSafeInteger(prior?.due) ? prior.due : 0, due);
+        await readRequest(store.put({ key, due: value }));
+        return value;
+      });
+    },
     async put(key, job) {
       return await tx("readwrite", async store => {
         const old = await readRequest(store.get(key));
@@ -74,7 +87,7 @@ export function makeReceiptBackup(dbFactory, matches, dbName = "ikagetto:ranking
       });
     },
     async pending() {
-      return await tx("readonly", async store => (await readRequest(store.getAll()))) ?? [];
+      return await tx("readonly", async store => (await readRequest(store.getAll())).filter(row => row.job)) ?? [];
     }
   };
 }

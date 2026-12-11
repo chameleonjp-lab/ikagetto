@@ -51,7 +51,8 @@ jobs:
           test -f "$IKAGETTO_TEST_ROOT/index.html"
           export CHROME_BIN="$(command -v google-chrome)"
           test -x "$CHROME_BIN"
-          npm test
+          # Browser suites share this runner. Run each test file without competing Chrome instances.
+          npm test -- --test-concurrency=1
       - name: Verify and package the exact tested files
         id: package
         env:
