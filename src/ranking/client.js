@@ -246,6 +246,25 @@ function acquireOwnership(key) {
   return entry.ready;
 }
 
+// Preserve starts that have not reached either durable journal, without
+// waiting for an IndexedDB open when a page is about to leave.
+function recoverStartPrimary() {
+  if (mockRanking) return;
+  for (const key of needsDurable) {
+    const job = queue.get(key);
+    if (job?.operation !== 'start' || conflicts.has(key)) continue;
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw !== null && !sameJob(JSON.parse(raw), job)) continue;
+      if (raw !== null) needsDurable.delete(key);
+      else if (writeStorage(key, JSON.stringify({...job, recoveredPrimary: true}))) {
+        job.recoveredPrimary = true;
+        needsDurable.delete(key);
+      }
+    } catch { /* Do not replace an unreadable or unrelated receipt. */ }
+  }
+}
+
 function remember(job) {
   const key = queuePrefix + job.operation + ':' + job.run.id;
   const old = queue.get(key);
@@ -368,6 +387,7 @@ function sync(key) {
   const job = queue.get(key);
   if (!job) return Promise.resolve(null);
 
+  let temporaryPrimaryOwner = false;
   const operation = async () => {
     try {
       if (conflicts.has(key)) return null;
@@ -417,6 +437,15 @@ function sync(key) {
         if (run.batch === true && !mockRanking) {
           await batch(run.mode).append(run.id, run.startedAt, run.name);
         } else {
+          if (!mockRanking && globalThis.navigator?.onLine === false) return null;
+          if (job.recoveredPrimary === true && !recovered.has(key)) {
+            const acquired = acquireOwnership(key);
+            if (acquired && !await acquired) { scheduleRetry(); return null; }
+            temporaryPrimaryOwner = Boolean(acquired);
+            const raw = localStorage.getItem(key);
+            if (raw === null) { queue.delete(key); return null; }
+            if (!sameJob(JSON.parse(raw), job)) { conflicts.add(key); return null; }
+          }
           const receipt = await sendStart(run);
           // Only the documented acknowledgement may release the durable start
           // or allow its result to advance. An unexpected 2xx body is retryable.
@@ -449,6 +478,7 @@ function sync(key) {
         }
         awaitingBatchStart.delete(key);
       }
+      if (!mockRanking && globalThis.navigator?.onLine === false) return null;
       const payload = { p_run_id: run.id, p_score: job.score };
       const row = firstRow(job.metrics
         ? await rpc('ikagetto_fishing_finish_v2', {
@@ -483,7 +513,7 @@ function sync(key) {
       }
     }
     return result;
-  }).finally(() => sending.delete(key));
+  }).finally(() => { if (temporaryPrimaryOwner) releaseOwnership(key); sending.delete(key); });
   sending.set(key, promise);
   return promise;
 }
@@ -493,6 +523,10 @@ let retryScheduledAt = Infinity;
 
 async function flushBatches(force = false) {
   if (mockRanking) return;
+  // Some browser states throw on reading the factory itself. Re-check on
+  // the next wake without changing legacy sender ownership or enabling V2.
+  try { if (!globalThis.indexedDB) return; }
+  catch { return; }
   if (!force) await restoreBackup();
   if ((await Promise.all([...modes].map(mode => batch(mode).flush(force)))).some(Boolean)) {
     if (!force) void flushQueue();
@@ -565,6 +599,7 @@ export function watchRankingFinish(pending, listener) {
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => { flushQueue(); void flushBatches(); });
   window.addEventListener('pagehide', () => {
+    recoverStartPrimary();
     // Keepalive sends begins only. The next active tab can resume saved scores.
     for (const key of ownership.keys()) if (!sending.has(key)) releaseOwnership(key);
     void flushBatches(true);
@@ -573,7 +608,7 @@ if (typeof window !== 'undefined') {
   if (!mockRanking) setInterval(() => void flushBatches(), 5_000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { flushQueue(); void flushBatches(); }
-    else if (document.visibilityState === 'hidden') void flushBatches(true);
+    else if (document.visibilityState === 'hidden') { recoverStartPrimary(); void flushBatches(true); }
   });
   queueMicrotask(() => { flushQueue(); void flushBatches(); });
 }
