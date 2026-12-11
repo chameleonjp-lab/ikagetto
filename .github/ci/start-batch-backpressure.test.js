@@ -99,3 +99,41 @@ test('all three staged start modes honor a gateway Retry-After and keep original
     console.log('fishing, butcher, cooking: 429/503 HTML with numeric/date Retry-After; reopen OFF keeps IDs and JST day; zero external requests.');
   } finally { await browser.close(); }
 });
+
+test('legacy starts honor seconds and dates after restart without holding a separate mode', {timeout:15000},async()=>{
+const browser=await chromium.launch({args:['--no-sandbox'],...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})});
+const origin='https://ikagetto-legacy.test';
+const rpc='https://ikagetto-isolated-rpc.test';
+const clock=Date.parse('2026-12-10T14:59:58Z');
+const modules=Object.fromEntries(await Promise.all(['client','receipt-backup','receipt-batch'].map(async n=>[n,(await readFile(resolve(root,'src/ranking/'+n+'.js'),'utf8')).replace(/https:\/\/[a-z0-9]+\.supabase\.co/g,rpc)])));
+assert.ok(modules.client.includes('const enrollCountedStarts = false;'));
+if(Object.values(modules).some(s=>s.includes('.supabase.co')))throw Error('live endpoint in fixture');
+let now=clock,calls=[];
+const wait=async(check)=>{for(let i=0;i<70;i++){if(await check())return;await new Promise(r=>setTimeout(r,40));}throw Error('isolated observation missing');};
+try{
+const c=await browser.newContext({serviceWorkers:'block'});
+const headers={'access-control-allow-origin':origin,'access-control-allow-headers':'apikey,content-type','access-control-allow-methods':'POST,OPTIONS','access-control-expose-headers':'retry-after'};
+await c.route('**/*',async route=>{
+ const req=route.request(),u=new URL(req.url());
+ if(u.origin===origin&&u.pathname==='/')return route.fulfill({contentType:'text/html',body:`<script>Date.now=()=>window.fixtureNow??${now};</script><script type="module">import * as game from "/client.js";window.game=game;</script>`});
+ const path=u.pathname.slice(1,-3);
+ if(u.origin===origin&&u.pathname.endsWith('.js')&&Object.hasOwn(modules,path))return route.fulfill({contentType:'text/javascript',body:modules[path]});
+ if(u.origin!==rpc||u.pathname!=='/rest/v1/rpc/ikagetto_start_v1')return route.abort();
+ if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+ const p=req.postDataJSON();calls.push(p);const count=calls.filter(x=>x.p_mode===p.p_mode).length;
+ if(count===1&&p.p_mode!=='cooking')return route.fulfill({status:p.p_mode==='fishing'?429:503,headers:{...headers,'Retry-After':p.p_mode==='fishing'?'600':new Date(clock+600000).toUTCString()},contentType:'text/html',body:'<b>mock gateway</b>'});
+ return route.fulfill({headers,json:'accepted'});
+});
+async function open(){const p=await c.newPage();await p.goto(origin);await p.waitForFunction(()=>window.game);return p;}
+const p=await open();
+const runs=await p.evaluate(()=>['fishing','butcher','cooking'].map(mode=>game.startRankingRun(mode,'')));
+await wait(()=>calls.length===3);await new Promise(r=>setTimeout(r,220));await p.close();
+now=clock+65000;const q=await open();await new Promise(r=>setTimeout(r,280));assert.equal(calls.length,3,'must not replay either held legacy start at +65s');
+const wake=(p,t)=>p.evaluate(t=>{window.fixtureNow=t; window.dispatchEvent(new Event('online'));},t);
+await wake(q,clock+599999);await new Promise(r=>setTimeout(r,150));assert.equal(calls.length,3);
+await wake(q,clock+600000);await wait(()=>calls.length>=5);
+await wake(q,clock+750000);await new Promise(r=>setTimeout(r,120));assert.equal(calls.length,5);
+for(const run of runs)assert.deepEqual(calls.filter(x=>x.p_mode===run.mode).map(x=>x.p_run_id),Array(run.mode==='cooking'?1:2).fill(run.id));
+console.log('PASS all modes: numeric/date 600s wait; cooking not held; same IDs; no later replay.');
+}finally{await browser.close();}
+});
