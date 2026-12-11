@@ -53,6 +53,7 @@ jobs:
           test -x "$CHROME_BIN"
           # Browser suites share this runner. Run each test file without competing Chrome instances.
           npm test -- --test-concurrency=1
+          BROWSER_PATH="$CHROME_BIN" node start-primary-close.browser.mjs chromium
       - name: Verify and package the exact tested files
         id: package
         env:
