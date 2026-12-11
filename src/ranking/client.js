@@ -121,6 +121,14 @@ async function rpc(route, params = {}, keepalive = false) {
       body: JSON.stringify(params),
       signal: controller.signal,
     });
+    if (route === 'ikagetto_start_batch_v1' && [429, 503].includes(response.status)) {
+      // A gateway may answer with HTML or an empty body. Read pacing before
+      // trying to decode any body, and keep the original batch in the queue.
+      const header = response.headers.get('retry-after')?.trim() ?? '';
+      const seconds = /^\d+$/.test(header) ? Number(header) : (Date.parse(header) - Date.now()) / 1000;
+      void response.body?.cancel().catch(() => {});
+      return { status: 'retry', retry_after_seconds: Number.isFinite(seconds) ? Math.max(0, Math.min(3600, seconds)) : 0 };
+    }
     const data = await response.json();
     if (!response.ok) {
       throw Object.assign(new Error(data.message || 'Ranking request failed'), {

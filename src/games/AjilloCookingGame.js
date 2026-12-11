@@ -417,11 +417,11 @@ export class AjilloCookingGame {
   }
 
   start(playerName = '') {
+    this.rankingRun = null;
     this.active = true;
     this.fx.clear();
     this.mode = 'PLAY';
     this.rankingPlayerName = playerName;
-    this.rankingRun = startRankingRun('cooking', playerName);
     this.rankingResult.clear();
     this.stepIdx = 0;
     this.cookResults = [];
@@ -433,6 +433,7 @@ export class AjilloCookingGame {
     this.elResScreen.classList.add('hidden');
     this.guideCanvas.style.pointerEvents = 'auto';
     this._initCurrentStep();
+    this.rankingRun = startRankingRun('cooking', playerName);
   }
 
   hide() {

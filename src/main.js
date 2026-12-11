@@ -319,19 +319,20 @@ tutorial.onBeforeStep = (step) => { if (step.needGauges) hud.openGauges(); };
 const fishingResultScene = new FishingResultScene();
 
 function startFishing() {
+  fishingRun = null;
   audio.initOnGesture();
   activeAppMode = 'FISHING';
   userSwappedInFight = false;
   manualSwapToggle = false;
   inspectCamInitialized = false;
   fishingPlayerName = getPlayerName();
-  fishingRun = startRankingRun('fishing', fishingPlayerName);
   fishingRanking = null;
   tutorial.beginPlay(GuideStore.beginPlay());
   hud.setGuideEnabled(GuideStore.nextEnabled());
   hud.hideAll();
   const snapshot = engine.startGame({ forceLength: debugForcedLength() });
   useSquidFor(snapshot.specimen);
+  fishingRun = startRankingRun('fishing', fishingPlayerName);
 }
 
 function recordFishingResult(result) {

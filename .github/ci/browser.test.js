@@ -54,6 +54,7 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
       isMobile: true, hasTouch: true, serviceWorkers: 'block', reducedMotion: 'reduce', viewport: { width: 402, height: 700 },
     });
     page.setDefaultTimeout(12000);
+    await page.addInitScript(() => { window.ikagettoFixtureStarts = []; });
     const errors = [];
     const requestedPages = [];
     const unexpectedApi = [];
@@ -65,6 +66,21 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
       if (url.href.startsWith(gameUrl)) {
         const path = resolveGamePath(url);
         if (!path) return route.fulfill({ status: 404 });
+        if (url.pathname.endsWith('/src/ranking/client.js')) {
+          const source = await readFile(path, 'utf8');
+          const marker = 'export function startRankingRun(mode, name = getPlayerName()) {';
+          assert.ok(source.includes(marker));
+          return route.fulfill({
+            contentType: 'text/javascript',
+            body: source.replace(marker, marker + '\n  window.ikagettoFixtureStarts.push(mode);'),
+          });
+        }
+        if (url.pathname.endsWith('/src/main.js')) {
+          const source = await readFile(path, 'utf8');
+          return route.fulfill({ contentType: 'text/javascript',
+            body: source + '\nif(isMockRanking()) window.ikagettoFixtureCookingMenu = () => { butcherGame.hide(); flowMenus.showPostButcherMenu(); };',
+          });
+        }
         return route.fulfill({ path });
       }
       if (url.href.startsWith(threeCdn)) {
@@ -89,6 +105,7 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
 
     await page.goto(gameUrl + '?mockRanking=1&colossal=50&lang=en', { waitUntil: 'commit' });
     await page.locator('canvas.webgl-canvas').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.ikagettoFixtureStarts), []);
     const guide = page.locator('#btn-home-guide');
     assert.equal(await guide.getAttribute('aria-checked'), 'true');
     await guide.tap();
@@ -107,9 +124,11 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
         if (!result) throw new Error('Failed to seed in-memory test ranking');
       }
     });
+    await page.evaluate(() => { window.ikagettoFixtureStarts.length = 0; });
     await page.locator('#home-player-name').fill('CI Angler');
     await page.locator('#btn-home-play').tap();
     await page.waitForFunction(() => window.ikagettoDebug?.engine.phase === 'SEARCH');
+    assert.deepEqual(await page.evaluate(() => window.ikagettoFixtureStarts), ['fishing']);
     await page.evaluate(() => { window.ikagettoDebug.engine.depth = 600; });
     await page.locator('#colossal-alert.lv5').waitFor();
     await page.touchscreen.tap(201, 120);
@@ -162,6 +181,14 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     await tapCenter(page, '#fr-btn-next');
     await page.locator('#flow-menu-stack button').first().tap();
     await page.locator('#butcher-top').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.ikagettoFixtureStarts), ['fishing','butcher']);
+    // Still exercise the cooking button and real scene; only the lengthy
+    // completion of the previous mode is replaced with its normal menu.
+    await page.evaluate(() => window.ikagettoFixtureCookingMenu());
+    assert.deepEqual(await page.evaluate(() => window.ikagettoFixtureStarts), ['fishing','butcher']);
+    await page.locator('#flow-menu-stack button').first().tap();
+    await page.locator('#cook-top').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.ikagettoFixtureStarts), ['fishing','butcher','cooking']);
 
     serveRankings = true;
     await page.goto(gameUrl + 'ranking.html?lang=en', { waitUntil: 'commit' });
