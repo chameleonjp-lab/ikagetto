@@ -20,7 +20,7 @@ const src=Object.fromEntries(await Promise.all(modules.map(async name=>[
 assert.match(src['client.js'],/const enrollCountedStarts = false/);
 assert.ok(Object.values(src).every(x=>!x.includes('.supabase.co')));
 try {
-  for (const mode of ['fishing','butcher','cooking']) for(const fault of ['refused','stalled','primary']){
+  for (const mode of ['fishing','butcher','cooking']) for(const fault of ['refused','stalled','primary','fresh']){
     const ctx=await browser.newContext({serviceWorkers:'block'});
     const errors=[],unexpected=[],posts=[];
     const throttle=mode==='cooking'&&fault!=='stalled';
@@ -42,6 +42,12 @@ try {
           throw Error('isolated database denied');
         }});
         Object.defineProperty(Navigator.prototype,'onLine',{get:()=>location.search==='?recovered'});
+        window.fixtureLocks=[];
+        const request=navigator.locks.request.bind(navigator.locks);
+        navigator.locks.request=(key,...args)=>{
+          window.fixtureLocks.push(key);
+          return request(key,...args);
+        };
       },{at,fault});
       await ctx.route('**/*',async r=>{
         const u=new URL(r.request().url()),name=u.pathname.slice(1);
@@ -61,19 +67,26 @@ try {
         const p=await ctx.newPage();p.on('pageerror',e=>errors.push(String(e)));
         await p.goto(base+'/'+phase);await p.waitForFunction(()=>window.ika);return p;
       };
-      const p=await page('?denied');
+      const p=await page(fault==='fresh'?'?recovered':'?denied');
       const run=await p.evaluate(mode=>ika.startRankingRun(mode,mode==='fishing'?'':'確認用'),mode);
       const key='ikagetto:ranking:pending-v1:start:'+run.id;
       const read=q=>q.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
-      assert.deepEqual(await read(p),fault==='primary'?{operation:'start',run}:null);
-      if(fault==='stalled')await p.waitForFunction(()=>window.startedOpen);
-      await p.evaluate(t=>{window.time=t+5000;window.allowSave=true;window.dispatchEvent(new PageTransitionEvent('pagehide'));},at);
-      assert.deepEqual(await read(p),fault==='primary'?{operation:'start',run}:{operation:'start',run,recoveredPrimary:true});
-      await p.close();
-      assert.deepEqual(posts,[]);
+      if(fault==='fresh'){
+        assert.deepEqual(await read(p),{operation:'start',run});
+        for(let i=0;i<100&&posts.length===0;i++)await new Promise(r=>setTimeout(r,20));
+        assert.equal(posts.length,1);
+      }else{
+        assert.deepEqual(await read(p),fault==='primary'?{operation:'start',run}:null);
+        if(fault==='stalled')await p.waitForFunction(()=>window.startedOpen);
+        await p.evaluate(t=>{window.time=t+5000;window.allowSave=true;window.dispatchEvent(new PageTransitionEvent('pagehide'));},at);
+        assert.deepEqual(await read(p),fault==='primary'?{operation:'start',run}:{operation:'start',run,recoveredPrimary:true});
+        await p.close();
+        assert.deepEqual(posts,[]);
+      }
       const tabs=await Promise.all([page('?recovered'),page('?recovered')]);
       await Promise.all(tabs.map(t=>t.evaluate(()=>window.dispatchEvent(new Event('online')))));
-      // Keep the one response outstanding until both restored clients can attempt a read.
+      await Promise.all(tabs.map(t=>t.waitForFunction(k=>fixtureLocks.includes(k),key)));
+      // Hold the response until both followers demonstrably attempt the same browser lock.
       for(let i=0;i<100&&posts.length===0;i++)await new Promise(r=>setTimeout(r,20));
       assert.equal(posts.length,1);
       release();
