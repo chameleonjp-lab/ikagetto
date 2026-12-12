@@ -20,10 +20,10 @@ const src=Object.fromEntries(await Promise.all(modules.map(async name=>[
 assert.match(src['client.js'],/const enrollCountedStarts = false/);
 assert.ok(Object.values(src).every(x=>!x.includes('.supabase.co')));
 try {
-  for (const mode of ['fishing','butcher','cooking']) for(const fault of ['refused','stalled']){
+  for (const mode of ['fishing','butcher','cooking']) for(const fault of ['refused','stalled','primary']){
     const ctx=await browser.newContext({serviceWorkers:'block'});
     const errors=[],unexpected=[],posts=[];
-    const throttle=mode==='cooking'&&fault==='refused';
+    const throttle=mode==='cooking'&&fault!=='stalled';
     let release;
     const gate=new Promise(resolve=>{release=resolve;});
     try {
@@ -31,13 +31,13 @@ try {
         const denied=location.search==='?denied';
         window.time=at+(denied?0:5000);
         Date.now=()=>window.time;
-        window.allowSave=!denied;
+        window.allowSave=!denied||fault==='primary';
         const set=Storage.prototype.setItem;
         Storage.prototype.setItem=function(k,v){
           if(!window.allowSave&&k.startsWith('ikagetto:ranking:pending-v1:'))throw Error('isolated primary denied');
           return set.call(this,k,v);
         };
-        if(denied)Object.defineProperty(window,'indexedDB',{get(){
+        if(denied&&fault!=='primary')Object.defineProperty(window,'indexedDB',{get(){
           if(fault==='stalled')return {open(){window.startedOpen=true;return {};}};
           throw Error('isolated database denied');
         }});
@@ -65,10 +65,10 @@ try {
       const run=await p.evaluate(mode=>ika.startRankingRun(mode,mode==='fishing'?'':'確認用'),mode);
       const key='ikagetto:ranking:pending-v1:start:'+run.id;
       const read=q=>q.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
-      assert.equal(await read(p),null);
+      assert.deepEqual(await read(p),fault==='primary'?{operation:'start',run}:null);
       if(fault==='stalled')await p.waitForFunction(()=>window.startedOpen);
       await p.evaluate(t=>{window.time=t+5000;window.allowSave=true;window.dispatchEvent(new PageTransitionEvent('pagehide'));},at);
-      assert.deepEqual(await read(p),{operation:'start',run,recoveredPrimary:true});
+      assert.deepEqual(await read(p),fault==='primary'?{operation:'start',run}:{operation:'start',run,recoveredPrimary:true});
       await p.close();
       assert.deepEqual(posts,[]);
       const tabs=await Promise.all([page('?recovered'),page('?recovered')]);

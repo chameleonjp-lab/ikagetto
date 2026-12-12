@@ -438,13 +438,22 @@ function sync(key) {
           await batch(run.mode).append(run.id, run.startedAt, run.name);
         } else {
           if (!mockRanking && globalThis.navigator?.onLine === false) return null;
-          if (job.recoveredPrimary === true && !recovered.has(key)) {
+          if (!mockRanking && !recovered.has(key)) {
             const acquired = acquireOwnership(key);
             if (acquired && !await acquired) { scheduleRetry(); return null; }
             temporaryPrimaryOwner = Boolean(acquired);
             const raw = localStorage.getItem(key);
             if (raw === null) { queue.delete(key); return null; }
             if (!sameJob(JSON.parse(raw), job)) { conflicts.add(key); return null; }
+          }
+          // Another tab may have installed an overload deadline while this
+          // tab was checking the journal or entering the browser lock.
+          if (!mockRanking) {
+            const due = await legacyDue(run.mode);
+            if (due > Date.now()) {
+              scheduleRetry(due - Date.now());
+              return null;
+            }
           }
           const receipt = await sendStart(run);
           // Only the documented acknowledgement may release the durable start
