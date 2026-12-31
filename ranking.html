@@ -1,7 +1,36 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+<link rel="canonical" href="https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto">
   <meta charset="utf-8">
+<script>
+(() => {
+  if (location.origin !== 'https://chameleonjp-lab.github.io') return;
+  window.stop();
+  const target = new URL('https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto');
+  const query = new URLSearchParams(location.search);
+  const lang = query.get('lang');
+  if (['ja','en','es','pt-BR','zh-Hans','fr','de','ko','ru','it','zh-Hant','id','tr','vi','th'].includes(lang))
+    target.searchParams.set('lang', lang);
+  for (const key of ['mode','difficulty','course','tab','metric']) {
+    const value = query.get(key);
+    if (value && /^[a-zA-Z0-9_-]{1,64}$/.test(value)) target.searchParams.set(key, value);
+  }
+
+  let moved = false;
+  function move() {
+    if (moved) return;
+    moved = true;
+    location.replace(target.href);
+  }
+  // Only the existing sender can flush previously queued starts.
+  setTimeout(move, 1500);
+  import('/chameleonjp_lab/migration-retry.mjs')
+    .then(module => module.retryPending())
+    .then(result => result.pending ? setTimeout(move, 700) : move(), move);
+})();
+</script>
+<noscript><meta http-equiv="refresh" content="0;url=https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto"></noscript>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>イカゲット – ランキング</title>
   <link rel="stylesheet" href="./src/ranking/page.css?v=4">
@@ -24,7 +53,7 @@
       <button type="button" id="butcher-tab" role="tab" data-mode="butcher" aria-controls="ranking-panel" aria-selected="false" tabindex="-1">解体</button>
       <button type="button" id="cooking-tab" role="tab" data-mode="cooking" aria-controls="ranking-panel" aria-selected="false" tabindex="-1">料理</button>
     </div>
-    <a class="hall-link" id="hall-of-fame" href="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=ikagetto&amp;mode=hall&amp;lang=ja">殿堂入り</a>
+    <a class="hall-link" id="hall-of-fame" href="https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto&amp;mode=hall&amp;lang=ja">殿堂入り</a>
     <section id="ranking-panel" role="tabpanel" aria-labelledby="fishing-tab" tabindex="0">
       <div class="status" id="board-status" role="status"></div>
       <button class="retry" id="retry" type="button" hidden>再読み込み</button>
@@ -43,7 +72,7 @@
         <button type="button" data-page-step="1">次へ</button>
       </nav>
     </section>
-    <a class="detail-link" id="ranking-details" href="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=ikagetto&amp;lang=ja&amp;mode=fishing">ランキング詳細</a>
+    <a class="detail-link" id="ranking-details" href="https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto&amp;lang=ja&amp;mode=fishing">ランキング詳細</a>
   </main>
   <script type="module" src="./src/ranking/page.js?v=5"></script>
 </body>

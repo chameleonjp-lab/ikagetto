@@ -2,17 +2,45 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
+<script>
+(() => {
+  if (location.origin !== 'https://chameleonjp-lab.github.io') return;
+  window.stop();
+  const target = new URL('https://chameleonjp.com/ikagetto/');
+  const query = new URLSearchParams(location.search);
+  const lang = query.get('lang');
+  if (['ja','en','es','pt-BR','zh-Hans','fr','de','ko','ru','it','zh-Hant','id','tr','vi','th'].includes(lang))
+    target.searchParams.set('lang', lang);
+  for (const key of ['mode','difficulty','course','tab','metric']) {
+    const value = query.get(key);
+    if (value && /^[a-zA-Z0-9_-]{1,64}$/.test(value)) target.searchParams.set(key, value);
+  }
+
+  let moved = false;
+  function move() {
+    if (moved) return;
+    moved = true;
+    location.replace(target.href);
+  }
+  // Only the existing sender can flush previously queued starts.
+  setTimeout(move, 1500);
+  import('/chameleonjp_lab/migration-retry.mjs')
+    .then(module => module.retryPending())
+    .then(result => result.pending ? setTimeout(move, 700) : move(), move);
+})();
+</script>
+<noscript><meta http-equiv="refresh" content="0;url=https://chameleonjp.com/ikagetto/"></noscript>
   <!-- maximum-scale / user-scalable stop zoom on Android; iOS ignores them, so TouchGuard.js uses touch-action instead. -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>イカゲット</title>
   <meta name="description" content="夜の海へ出港し、巨大なダイオウイカを釣り上げよう。釣ったイカは観察、解体、アヒージョ作りまで楽しめます。" />
-  <link rel="canonical" href="https://chameleonjp-lab.github.io/ikagetto/" />
+  <link rel="canonical" href="https://chameleonjp.com/ikagetto/" />
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="ja_JP" />
-  <meta property="og:url" content="https://chameleonjp-lab.github.io/ikagetto/" />
+  <meta property="og:url" content="https://chameleonjp.com/ikagetto/" />
   <meta property="og:title" content="イカゲット" />
   <meta property="og:description" content="夜の海へ出港し、巨大なダイオウイカを釣り上げよう。釣ったイカは観察、解体、アヒージョ作りまで楽しめます。" />
-  <meta property="og:image" content="https://chameleonjp-lab.github.io/ikagetto/assets/ikagetto-share-v1.jpg" />
+  <meta property="og:image" content="https://chameleonjp.com/ikagetto/assets/ikagetto-share-v1.jpg" />
   <meta property="og:image:type" content="image/jpeg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -21,7 +49,7 @@
   <meta name="twitter:site" content="@chameleonjp26" />
   <meta name="twitter:title" content="イカゲット" />
   <meta name="twitter:description" content="夜の海へ出港し、巨大なダイオウイカを釣り上げよう。釣ったイカは観察、解体、アヒージョ作りまで楽しめます。" />
-  <meta name="twitter:image" content="https://chameleonjp-lab.github.io/ikagetto/assets/ikagetto-share-v1.jpg" />
+  <meta name="twitter:image" content="https://chameleonjp.com/ikagetto/assets/ikagetto-share-v1.jpg" />
   <meta name="twitter:image:alt" content="夜の調査船で黄色いクレーンに吊り上げられたダイオウイカ" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
