@@ -5,7 +5,7 @@ import { resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
-const gameUrl = 'https://chameleonjp-lab.github.io/ikagetto/';
+const gameUrl = 'https://chameleonjp.com/ikagetto/';
 const threeCdn = 'https://cdn.jsdelivr.net/npm/three@0.169.0/';
 const root = resolve(process.env.IKAGETTO_TEST_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
 const fixture = fileURLToPath(new URL('./fishing-fixture.js', import.meta.url));
@@ -111,7 +111,7 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     await guide.tap();
     assert.equal(await guide.getAttribute('aria-checked'), 'false');
     const homeRanking = new URL(await page.locator('#home-ranking-link').getAttribute('href'));
-    assert.equal(homeRanking.origin + homeRanking.pathname, 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html');
+    assert.equal(homeRanking.origin + homeRanking.pathname, 'https://chameleonjp.com/chameleonjp_lab/ranking.html');
     assert.equal(homeRanking.search, '?game=ikagetto&lang=en&mode=fishing');
     await page.evaluate(async () => {
       const { startRankingRun, finishRankingRun, isMockRanking } = await import('./src/ranking/client.js');
@@ -161,7 +161,7 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     assert.equal(await resultBoard.locator('li').count(), 30);
     assert.match(await resultBoard.locator('li').first().textContent(), /CI Angler/);
     assert.equal(await resultBoard.locator('a').getAttribute('href'),
-      'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=ikagetto&lang=en&mode=fishing');
+      'https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto&lang=en&mode=fishing');
     for (const viewport of [{ width: 402, height: 700 }, { width: 874, height: 402 }]) {
       await page.setViewportSize(viewport);
       for (const selector of ['#fr-btn-x', '#fr-btn-next', '#fishing-result-ui .result-board a']) {
@@ -208,7 +208,7 @@ test('short mobile play, result and paginated ranking load offline', { timeout: 
     assert.equal(new URL(await page.locator('#ranking-details').getAttribute('href')).searchParams.get('game'), 'ikagetto');
     const hall = page.getByRole('link', { name: 'Hall of Fame' });
     assert.equal(await hall.getAttribute('href'),
-      'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=ikagetto&lang=en&mode=hall');
+      'https://chameleonjp.com/chameleonjp_lab/ranking.html?game=ikagetto&lang=en&mode=hall');
     await page.locator('#language').selectOption('ja');
     assert.equal(new URL(await page.getByRole('link', { name: '殿堂入り' }).getAttribute('href')).searchParams.get('lang'), 'ja');
     assert.deepEqual(unexpectedApi, [], 'mock play must not reach Supabase');
